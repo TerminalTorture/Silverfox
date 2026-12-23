@@ -21,4 +21,4 @@ pub use live::{Live, Shot, Show};
 pub use profile::{Library, Profile};
 pub use chemistry::{Agitation, Lab};
 pub use crystals::Crystals;
-pub use render::{Filter, Params, PrintLight, Renderer, View};
+pub use render::{BlackMist, Filter, Params, PrintLight, Renderer, View};

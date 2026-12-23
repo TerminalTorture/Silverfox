@@ -9,15 +9,23 @@ Offline-only Android application for Silverfox built directly with the Android S
 - **Verified Asset Promotion**: `ProfileAssets.java` reads the build-generated `manifest.sha256`, verifies every staged film/print profile (`profiles/film/*.json`, `profiles/print/*.json`), `profiles/CHANGELOG.txt`, `profiles/SPEKTRAFILM_LICENSE.txt`, and root `LICENSES.md`, and atomically promotes them into an app-private versioned directory.
 - **SAF Media Handling**: `InputMedia.java` uses Storage Access Framework (`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT`), routes by file signature and counts actual stream bytes into private cache. JPEG/PNG allow 64 MiB and RAW allows 96 MiB. Native inspection validates the container before use.
 - **Concurrency & Lifecycle**: `RenderController.java` uses a single background executor, immutable state snapshots, generation-based stale-result guarding, retained render output across rotation (`onRetainNonConfigurationInstance`), cooperative cancellation, and retry.
-- **Controls** — `MainActivity.java` and `PreviewView.java` provide full-frame Develop previews, Camera → Film → Print controls, keyboard focus rings, reduced motion, Reset and Sources & About. Android and the Java host preview use English. Older activity state opens in English and Develop, ignoring the legacy `ko` and `mode` keys. **Light mode** and **Dark mode** keep the existing palettes and Android’s saved `dark` flag.
+- **Controls** — `MainActivity.java` and `PreviewView.java` provide full-frame Develop previews, Film → Camera → Print controls, keyboard focus rings, reduced motion, Reset and Sources & About. Android and the Java host preview use English. Older activity state opens in English and Develop, ignoring the legacy `ko` and `mode` keys. **Light mode** and **Dark mode** keep the existing palettes and Android’s saved `dark` flag.
 
 ## Photo workflow
 
-**Choose photo → Develop photo → Choose export size → Maximum (original) → choose a folder and tap Save in Android’s picker.** Develop shows a preview. No file is saved until the destination stream closes successfully. The confirmation uses the provider’s display name when available.
+**Choose photo → pick a film → Save → choose a size.** The app starts a preview 320 ms after import or the last edit. Release a slider to apply its value. Hold the preview to see the original. Export develops the staged original at the chosen size. The app confirms the save when the destination stream closes successfully.
+
+### Grain and Black Mist
+
+**Grain** runs from **0% · Off** to **1000%**. Tap the percentage to return to **100% · As Shot on Film**. This uses the selected film’s grain profile. Higher values exaggerate the effect. Saved multipliers and the internal seed are retained. Preview and export sample different pixel grids, so individual specks can move.
+
+**Black Mist** is optional lens diffusion. Try **Subtle**, **Medium** or **Strong** for glow around bright lights. **Off** is the default. It works on scene light before the film layers, independently of halation. The optional v1 request field `blackMist` accepts `off`, `subtle`, `medium` or `strong`. The wire value for `grain` is a multiplier from 0 through 10.
+
+### Choosing and saving photos
 
 Choose one to 64 JPEG, opaque static PNG or supported camera RAW documents. Choose **All files** if the provider hides RAW files under another MIME type. The picker reads each original into private storage without modifying the provider file. A single selection opens an oriented preview.
 
-- **Develop photo** makes a preview up to 1024 px on the long edge. The maximum export dimensions shown before and after Develop come from the oriented original. For example, a 6720 × 4480 source offers **Maximum** at 6720 × 4480 and **Save Smaller Photo** at 3360 × 2240. EXIF rotation can swap those axes. The 1680 × 1120 preview input and 1024 × 683 preview result never set the export size.
+- The app makes a preview up to 1024 px on the long edge. The maximum export dimensions shown before and after preview come from the oriented original. For example, a 6720 × 4480 source offers **Maximum** at 6720 × 4480 and **Save Smaller Photo** at 3360 × 2240. EXIF rotation can swap those axes. The 1680 × 1120 preview input and 1024 × 683 preview result never set the export size.
 - **Maximum** renders the pristine staged file as supplied, with no sampling or automatic reduction on failure. **Save Smaller Photo** separately samples the original by a power of two, at least 2 and enough to fit a 4096 px long edge. If the decoder can round an odd axis either way, the dialog shows an upper bound and the prepared result shows the actual dimensions. A one-pixel image has only one possible size. Changing sizes keeps the prior JPEG until the new one succeeds. Cancelling or a recoverable failure leaves the choice available.
 - Hold still with one finger to compare the sampled original at the same position and scale. Pinch to zoom between fit and 8×, drag to pan, and double tap to reset. Dragging, another pointer, cancellation and leaving the view end comparison. Zoom and pan only affect the display.
 - Changes to the source or render settings invalidate the photo export. Cached exports survive a cancelled picker and a failed destination write. Missing or damaged outputs require an explicit new render. Cancellation suppresses late output immediately. A running native call may finish before the worker takes the next job.
@@ -38,7 +46,7 @@ Large previews bin Bayer samples before RGB conversion, with the sampling factor
 
 ### Halation
 
-Move **Halation** from 0× (off) through 1× (stock) to 5× in 0.1× steps. Glow depends on the stock and the scene. On a single photo the slider opens **Halation preview** after a 320 ms pause. Hold the sampled image for the stock comparison. Both renders use the same source, settings and seed except for halation. Moving the slider, changing sources, starting another operation or closing the comparison invalidates late frames. A previously developed view stays labelled until you Develop again. The comparison never becomes a saveable result.
+Move **Halation** from 0× (off) through 1× (stock) to 5× in 0.1× steps. Glow depends on the stock and the scene. On a single photo, tap **Halation preview** to compare against the stock. Hold the sampled image for the stock comparison. Both renders use the same source, settings and seed except for halation. Moving the slider, changing sources, starting another operation or closing the comparison invalidates late frames. The main preview refreshes automatically. The comparison never becomes a saveable result.
 
 **Creative Halation** is an artistic option for Develop, off by default. It adds a second exposure to the setting above. For a strong lamp halo, keep Halation at 1×, enable Creative, and set Strength to 100% with Spread at 0.45 mm. Strength runs from 0 to 100% in 1% steps and defaults to 60%. Spread runs from 0.20 to 1.20 mm in 0.05 mm steps and defaults to 0.45 mm. Tap either value to reset it. Switching Creative off removes the extra exposure and resets both values. **Back to the real film** restores 1× and switches Creative off. Hold the comparison to see 1× with Creative off.
 
@@ -53,12 +61,6 @@ The optional v1 JSON field `halation` defaults to 1.0 and accepts finite values 
 **Review results** samples cached outputs for display and marks missing or damaged JPEGs for retry. **Save Photos ZIP** writes only successful photos, with numbered names. **Edit batch** clears the results after confirmation and retains the selected URIs. The provider is read again for a new batch run or an unfinished item.
 
 Use a destination provider with read/write file descriptors and a fresh empty file. A failed write can leave an incomplete document. The app never truncates or deletes it. Retry picks a new destination. Rotation retains the session. Process death and cache eviction can remove results or temporary URI access.
-
-### Grain and New sample
-
-The circular **?** beside **New sample** explains the seed. Pressing New sample changes only the nonzero signed seed. Stock, exposure, development, paper, grade, grain strength and halation stay fixed. The next explicit render uses that seed. Repeating identical settings at the same resolution is deterministic.
-
-- For **Develop**, `Params.seed` enters `normal(x, y, layer, seed)` in `core/src/render.rs`. The renderer filters that noise and scales it by grain strength and the film’s grain data. Zero strength or absent grain data makes the seed immaterial to photo pixels. Preview and full-size renders use different pixel grids.
 
 ## Building the APK (`android/build.sh`)
 
@@ -131,7 +133,7 @@ java -Xmx256m -Xcheck:jni -Djava.awt.headless=true -Djava.library.path="$CARGO_T
 
 For each pinned source the harness checks the staged file, reads back the 1024 × 683 sensor and Develop previews and the saved 6000 × 4000 JPEG, then repeats after zeroing both embedded JPEGs on the private copy. All three outputs must be byte-identical to their respective first renders. It also checks rejection of altered layout fields and a truncated strip.
 
-On a device, verify RAW selection and the All files fallback, halation slider updates and hold comparison across rotation, rotated and mirrored large JPEG/PNG sampling, maximum and smaller choices before and after a failed save, peak memory, the system picker, a stalled provider, restoration of the selected theme after rotation, press/release, pinch and pan inside the scroll view, TalkBack focus on **?**, and a mixed batch saved after cancelling the first destination.
+On a device, verify RAW selection and the All files fallback, halation slider updates and hold comparison across rotation, rotated and mirrored large JPEG/PNG sampling, maximum and smaller choices before and after a failed save, peak memory, the system picker, a stalled provider, restoration of the selected theme after rotation, press/release, pinch and pan inside the scroll view, TalkBack focus on the Grain reset and Black Mist levels, and a mixed batch saved after cancelling the first destination.
 
 ## Host Swing Fallback
 
@@ -154,7 +156,7 @@ java -Djava.library.path=target/release -cp /tmp/sf-host HostPreviewApp profiles
 
 ## Scope and limits
 
-The `org.silverfox.mobile` app (version code 6, version 0.6.0) accepts JPEG and opaque static PNG files up to 64 MiB. Header checks reject dimensions above 16,384 px per axis or 64 MP, incomplete containers, alpha and animation before full pixel allocation. RAW has the separate limits above. Android samples JPEG/PNG preview inputs above 2048 px on the long edge by powers of two before native preview resizing. The separate before image is sampled above 1536 px. Sampled working copies use sRGB JPEG95, which can change color and fine detail. These temporary files are separate from the pristine staged input.
+The `org.silverfox.mobile` app (version code 8, version 0.8.0) accepts JPEG and opaque static PNG files up to 64 MiB. Header checks reject dimensions above 16,384 px per axis or 64 MP, incomplete containers, alpha and animation before full pixel allocation. RAW has the separate limits above. Android samples JPEG/PNG preview inputs above 2048 px on the long edge by powers of two before native preview resizing. The separate before image is sampled above 1536 px. Sampled working copies use sRGB JPEG95, which can change color and fine detail. These temporary files are separate from the pristine staged input.
 
 The mobile bridge checks metadata before decoder construction. It limits JPEG ICC segments to 4 MiB in total. PNG profiles and compressed text share a 4 MiB decompressed budget, with at most 1024 ancillary chunks per PNG. Accepted color profiles pass through unchanged to the decoder.
 

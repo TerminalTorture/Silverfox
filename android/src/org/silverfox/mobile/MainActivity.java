@@ -50,7 +50,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
     private static final int REQ_SAVE_PHOTO = 1002;
 
     private static final int EV_STEPS = 18; // -3.0 .. +3.0 in 1/3 stop increments (index 9 = 0.0)
-    private static final int GRAIN_STEPS = 20; // 0.0 .. 2.0 in 0.1 increments (index 10 = 1.0)
+    private static final int GRAIN_STEPS = (int) (WireModels.MAX_GRAIN * 10);
 
     private static final String STATE_DARK = "dark";
     private static final String STATE_GROUP = "group";
@@ -62,6 +62,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
     private static final String STATE_HALATION = "halation";
     private static final String STATE_STRENGTH = "creative_strength";
     private static final String STATE_SPREAD = "creative_spread";
+    private static final String STATE_MIST = "blackMist";
     private static final String STATE_GRAIN = "grain";
     private static final String STATE_PRINT = "print";
     private static final String STATE_GRADE = "grade";
@@ -86,7 +87,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
     private TextView headerTitle;
     private TextView headerSubtitle;
     private Button openButton;
-    private Button saveButton;
+    private Button saveButton, cancelPreviewButton;
     private Button aboutButton;
     private Button themeButton;
 
@@ -149,10 +150,8 @@ public final class MainActivity extends Activity implements RenderController.Lis
     private Button grainValueButton;
     private SeekBar grainSeekBar;
     private TextView grainHelpView;
-    private TextView seedLabelView;
-    private TextView seedValueView;
-    private Button nextSeedButton, sampleInfoButton;
-    private TextView seedHelpView;
+    private TextView mistLabel;
+    private LinearLayout mistLevels;
 
     private LinearLayout printCard;
     private TextView printSectionTitle;
@@ -205,7 +204,8 @@ public final class MainActivity extends Activity implements RenderController.Lis
                         savedInstanceState.getInt(STATE_GRADE, 0),
                         savedInstanceState.getInt(STATE_SEED, WireModels.DEFAULT_SEED),
                         savedInstanceState.getDouble(STATE_HALATION, 1.0),
-                        restoredCreative(savedInstanceState)
+                        restoredCreative(savedInstanceState),
+                        WireModels.BlackMist.restore(savedInstanceState.getString(STATE_MIST))
                 );
                 controller.restorePersistedInputIfPresent(
                         savedInstanceState.getString(STATE_INPUT_PATH, null),
@@ -263,6 +263,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 outState.putDouble(STATE_STRENGTH, s.creative.strength);
                 outState.putDouble(STATE_SPREAD, s.creative.spread);
             }
+            outState.putString(STATE_MIST, s.blackMist.name());
             outState.putDouble(STATE_GRAIN, s.grain);
             outState.putString(STATE_PRINT, s.printId);
             outState.putInt(STATE_GRADE, s.grade);
@@ -487,6 +488,13 @@ public final class MainActivity extends Activity implements RenderController.Lis
             stack.setOrientation(LinearLayout.VERTICAL);
             stack.setLayoutParams(new ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            // Keep the photo visible while the user scrolls through the controls.
+            // Short windows need the full scroll area for the chooser and errors.
+            if (getResources().getConfiguration().screenHeightDp >= 600) {
+                previewColumn.removeView(previewFrame);
+                rootLayout.addView(previewFrame, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.85f));
+            }
             stack.addView(previewColumn);
 
             LinearLayout.LayoutParams ctrlLp = new LinearLayout.LayoutParams(
@@ -579,6 +587,14 @@ public final class MainActivity extends Activity implements RenderController.Lis
             }
         });
         actionRow.addView(saveButton);
+
+        // Keep live updates out of the scrollable settings so the control
+        // under the user's finger stays in place while the preview renders.
+        cancelPreviewButton = makeActionButton();
+        cancelPreviewButton.setLayoutParams(new LinearLayout.LayoutParams(saveLp));
+        cancelPreviewButton.setVisibility(View.GONE);
+        cancelPreviewButton.setOnClickListener(v -> controller.cancelActiveRender());
+        actionRow.addView(cancelPreviewButton);
 
         aboutButton = makeActionButton();
         LinearLayout.LayoutParams aboutLp = (LinearLayout.LayoutParams) aboutButton.getLayoutParams();
@@ -845,11 +861,10 @@ public final class MainActivity extends Activity implements RenderController.Lis
 
         evHelpView = makeHelpText();
         cameraCard.addView(evHelpView);
-        controlsPanel.addView(cameraCard);
+
 
         // 2. FILM SECTION
         filmCard = makeSectionCard();
-        addTopMargin(filmCard, 10);
         filmSectionTitle = makeSectionHeading();
         filmCard.addView(filmSectionTitle);
 
@@ -883,6 +898,77 @@ public final class MainActivity extends Activity implements RenderController.Lis
 
         stockHelpView = makeHelpText();
         filmCard.addView(stockHelpView);
+
+        LinearLayout grainHeader = new LinearLayout(this);
+        grainHeader.setOrientation(LinearLayout.HORIZONTAL);
+        grainHeader.setGravity(Gravity.CENTER_VERTICAL);
+        addTopMargin(grainHeader, 12);
+        grainLabelView = makeControlLabel();
+        grainLabelView.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+        grainHeader.addView(grainLabelView);
+
+        grainValueButton = makeValueResetButton();
+        grainValueButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                applyGrain(WireModels.DEFAULT_GRAIN);
+            }
+        });
+        grainHeader.addView(grainValueButton);
+        filmCard.addView(grainHeader);
+
+        grainSeekBar = new SeekBar(this);
+        grainSeekBar.setMax(GRAIN_STEPS);
+        grainSeekBar.setProgress(progressFromGrain(WireModels.DEFAULT_GRAIN));
+        grainSeekBar.setMinimumHeight(UiStyle.dp(this, 48));
+        grainSeekBar.setFocusable(true);
+        grainSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (bindingControls || !fromUser || !seekBar.isEnabled()) {
+                    return;
+                }
+                double grain = grainFromProgress(progress);
+                updateGrainReadout(grain);
+                if (!draggingGrain) {
+                    applyGrain(grain);
+                }
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+                draggingGrain = true;
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                draggingGrain = false;
+                if (seekBar.isEnabled()) {
+                    applyGrain(grainFromProgress(seekBar.getProgress()));
+                }
+            }
+        });
+        filmCard.addView(grainSeekBar);
+
+        grainHelpView = makeHelpText();
+        filmCard.addView(grainHelpView);
+
+        mistLabel = makeControlLabel();
+        mistLabel.setText("Black Mist");
+        filmCard.addView(mistLabel);
+        addTopMargin(mistLabel, 12);
+        mistLevels = new LinearLayout(this);
+        mistLevels.setOrientation(LinearLayout.HORIZONTAL);
+        for (WireModels.BlackMist level : WireModels.BlackMist.values()) {
+            Button button = makeSegmentButton();
+            button.setText(level.label);
+            button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            button.setPadding(0, 0, 0, 0);
+            button.setContentDescription("Black Mist " + level.label);
+            button.setOnClickListener(v -> controller.updateSettings(controller.snapshot().settings.withBlackMist(level)));
+            mistLevels.addView(button);
+        }
+        filmCard.addView(mistLevels);
 
         // Development (shown only when film has > 1 development)
         developmentContainer = new LinearLayout(this);
@@ -948,94 +1034,9 @@ public final class MainActivity extends Activity implements RenderController.Lis
         filmCard.addView(comparisonView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, UiStyle.dp(this, 248)));
 
-        // Grain
-        LinearLayout grainHeader = new LinearLayout(this);
-        grainHeader.setOrientation(LinearLayout.HORIZONTAL);
-        grainHeader.setGravity(Gravity.CENTER_VERTICAL);
-        addTopMargin(grainHeader, 12);
-        grainLabelView = makeControlLabel();
-        grainLabelView.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
-        grainHeader.addView(grainLabelView);
-
-        grainValueButton = makeValueResetButton();
-        grainValueButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                applyGrain(WireModels.DEFAULT_GRAIN);
-            }
-        });
-        grainHeader.addView(grainValueButton);
-        filmCard.addView(grainHeader);
-
-        grainSeekBar = new SeekBar(this);
-        grainSeekBar.setMax(GRAIN_STEPS);
-        grainSeekBar.setProgress(GRAIN_STEPS / 2);
-        grainSeekBar.setMinimumHeight(UiStyle.dp(this, 48));
-        grainSeekBar.setFocusable(true);
-        grainSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (bindingControls || !fromUser || !seekBar.isEnabled()) {
-                    return;
-                }
-                double grain = grainFromProgress(progress);
-                updateGrainReadout(grain);
-                if (!draggingGrain) {
-                    applyGrain(grain);
-                }
-            }
-
-            @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {
-                draggingGrain = true;
-            }
-
-            @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {
-                draggingGrain = false;
-                if (seekBar.isEnabled()) {
-                    applyGrain(grainFromProgress(seekBar.getProgress()));
-                }
-            }
-        });
-        filmCard.addView(grainSeekBar);
-
-        grainHelpView = makeHelpText();
-        filmCard.addView(grainHelpView);
-
-        // Seed row
-        LinearLayout seedRow = new LinearLayout(this);
-        seedRow.setOrientation(LinearLayout.HORIZONTAL);
-        seedRow.setGravity(Gravity.CENTER_VERTICAL);
-        addTopMargin(seedRow, 12);
-
-        LinearLayout seedTextCol = new LinearLayout(this);
-        seedTextCol.setOrientation(LinearLayout.VERTICAL);
-        seedTextCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
-        seedLabelView = makeControlLabel();
-        seedTextCol.addView(seedLabelView);
-        seedValueView = new TextView(this);
-        seedValueView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        seedTextCol.addView(seedValueView);
-        seedRow.addView(seedTextCol);
-
-        nextSeedButton = makeActionButton();
-        nextSeedButton.setOnClickListener(v -> controller.updateSettings(controller.snapshot().settings.newSample()));
-        sampleInfoButton = makeActionButton();
-        int target = UiStyle.dp(this, 48);
-        sampleInfoButton.setLayoutParams(new LinearLayout.LayoutParams(target, target));
-        sampleInfoButton.setPadding(0, 0, 0, 0);
-        sampleInfoButton.setGravity(Gravity.CENTER);
-        sampleInfoButton.setText("?");
-        sampleInfoButton.setOnClickListener(v -> showSimpleDialog(str().nextSeed, str().sampleExplanation()));
-        seedRow.addView(sampleInfoButton);
-        seedRow.addView(nextSeedButton);
-        filmCard.addView(seedRow);
-
-        seedHelpView = makeHelpText();
-        filmCard.addView(seedHelpView);
-
         controlsPanel.addView(filmCard);
+        controlsPanel.addView(cameraCard);
+        addTopMargin(cameraCard, 10);
 
         // 3. PRINT SECTION
         printCard = makeSectionCard();
@@ -1208,7 +1209,9 @@ public final class MainActivity extends Activity implements RenderController.Lis
         saveButton.setContentDescription(w.savePhoto);
 
         styleButton(aboutButton, p, false, false);
-        aboutButton.setText(w.aboutSources);
+        aboutButton.setText("About");
+        styleButton(cancelPreviewButton, p, false, false);
+        cancelPreviewButton.setText("Cancel preview");
         aboutButton.setContentDescription(w.aboutSources);
 
         styleButton(themeButton, p, false, false);
@@ -1269,17 +1272,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
         grainHelpView.setText(w.grainHelp);
         grainHelpView.setTextColor(p.sub);
 
-        seedLabelView.setText(w.seedLabel);
-        seedLabelView.setTextColor(p.ink);
-        seedValueView.setTextColor(p.sub);
-        seedHelpView.setText(w.seedHelp);
-        seedHelpView.setTextColor(p.sub);
-        styleButton(nextSeedButton, p, false, false);
-        nextSeedButton.setText(w.nextSeed);
-        sampleInfoButton.setTextColor(p.ink);
-        sampleInfoButton.setContentDescription(w.sampleInfo());
-        sampleInfoButton.setTooltipText(w.sampleInfo());
-        sampleInfoButton.setBackground(UiStyle.help(this, p));
+        mistLabel.setTextColor(p.ink);
 
         printCard.setBackground(UiStyle.panel(this, p.lift, p.line, 12));
         printSectionTitle.setText(w.sectionPrint);
@@ -1385,13 +1378,17 @@ public final class MainActivity extends Activity implements RenderController.Lis
             emptyOpenButton.setEnabled(snap.canChoose);
             styleButton(openButton, p, true, false);
             styleButton(emptyOpenButton, p, true, false);
+            boolean previewing = !snap.batch && snap.busy == RenderController.BusyState.RENDERING_STATISTICAL;
+            cancelPreviewButton.setVisibility(previewing ? View.VISIBLE : View.GONE);
+            saveButton.setVisibility(previewing ? View.GONE : View.VISIBLE);
             saveButton.setEnabled(snap.canSave);
-            String saveLabel = snap.chooseSize ? w.sizeChoice() : w.saveAction(snap.batch);
+            String saveLabel = w.saveAction(snap.batch);
             saveButton.setText(saveLabel);
             saveButton.setContentDescription(saveLabel);
             styleButton(saveButton, p, false, false);
 
             workflowHelpView.setText(w.workflow(snap.batch, saveLabel));
+            workflowHelpView.setVisibility(snap.inputFile == null ? View.VISIBLE : View.GONE);
 
             controlsPanel.setVisibility(snap.locked || snap.busy == RenderController.BusyState.PREPARING_PHOTO
                     || snap.busy == RenderController.BusyState.SAVING
@@ -1399,7 +1396,8 @@ public final class MainActivity extends Activity implements RenderController.Lis
             boolean retry = snap.batch && snap.request != null;
             processButton.setText(retry ? w.retryRemaining()
                     : w.process(snap.batch));
-            processButton.setVisibility(snap.complete ? View.GONE : View.VISIBLE);
+            boolean manual = snap.batch || snap.noticeKind == RenderController.NoticeKind.CANCELLED;
+            processButton.setVisibility(manual && !snap.complete ? View.VISIBLE : View.GONE);
             processButton.setEnabled(idle && (snap.inputFile != null || snap.batch));
             styleButton(processButton, p, true, false);
             editBatchButton.setVisibility(snap.locked && idle ? View.VISIBLE : View.GONE);
@@ -1419,13 +1417,15 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 previewCaptionView.setVisibility(snap.before == null ? View.GONE : View.VISIBLE);
                 previewCaptionView.setText(w.holdBefore());
                 renderMetaView.setVisibility(View.VISIBLE);
-                String prefix = snap.batch ? snap.rendered.name + " · " : "";
+                WireModels.RenderResult result = snap.rendered.result;
                 if (!snap.batch && snap.plan != null) {
-                    prefix = w.previewSize(snap.plan.dimensions(1),
+                    String sizes = w.previewSize(snap.plan.dimensions(1),
                             snap.successes == 0 ? null : snap.items.get(0).result);
+                    renderMetaView.setText(sizes + result.width + " × " + result.height);
+                    if (snap.previousPhoto) previewCaptionView.setText(previewing ? w.updatingPreview() : w.previousDevelop());
+                } else {
+                    renderMetaView.setText(snap.rendered.name + " · " + w.formatRenderSummary(result, catalog));
                 }
-                renderMetaView.setText(snap.previousPhoto ? w.previousDevelop()
-                        : prefix + w.formatRenderSummary(snap.rendered.result, catalog, snap.batch));
             } else {
                 previewView.setRenderedImage(snap.before, null, snap.before == null ? w.noPhoto : w.original());
                 boolean empty = snap.inputFile == null && !snap.batch;
@@ -1436,13 +1436,13 @@ public final class MainActivity extends Activity implements RenderController.Lis
                         : snap.plan != null && snap.plan.sensor != null ? w.sensorPreview(snap.plan.sensor) : w.original());
                 boolean showPlan = snap.plan != null;
                 renderMetaView.setVisibility(showPlan ? View.VISIBLE : View.GONE);
-                if (showPlan) renderMetaView.setText(w.exportSize(snap.plan.dimensions(1)));
+                if (showPlan) renderMetaView.setText(previewing ? w.updatingPreview() : w.exportSize(snap.plan.dimensions(1)));
             }
 
             busySpinner.setVisibility(reducedMotion ? View.GONE : View.VISIBLE);
 
             // Busy banner
-            if (snap.busy != RenderController.BusyState.IDLE) {
+            if (!previewing && snap.busy != RenderController.BusyState.IDLE) {
                 busyBanner.setVisibility(View.VISIBLE);
                 switch (snap.busy) {
                     case LOADING_PROFILES:
@@ -1522,7 +1522,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 developmentContainer.setVisibility(View.GONE);
             }
 
-            boolean haloEnabled = hasCatalog && idle && !snap.locked;
+            boolean haloEnabled = hasCatalog && (idle || snap.busy == RenderController.BusyState.RENDERING_STATISTICAL) && !snap.locked;
             String value = Strings.formatGrain(s.halation) + "×";
             halationLabel.setText(w.halation());
             halationLabel.setTextColor(p.ink);
@@ -1555,7 +1555,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 value += " · " + w.creativeSummary(s.creative);
             }
             comparisonButton.setVisibility(snap.inputFile != null && !snap.batch ? View.VISIBLE : View.GONE);
-            comparisonButton.setEnabled(haloEnabled);
+            comparisonButton.setEnabled(haloEnabled && idle);
             comparisonButton.setText(w.comparisonAction(snap.comparing));
             styleButton(comparisonButton, p, false, false);
             String caption = w.comparisonLabel(value, snap.comparingBusy, snap.selected == null);
@@ -1571,10 +1571,15 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 grainSeekBar.setProgress(progressFromGrain(s.grain));
             }
             updateGrainReadout(s.grain);
-            grainSeekBar.setContentDescription(w.grainLabel + " " + Strings.formatGrain(s.grain));
+            grainSeekBar.setContentDescription(w.grainLabel + " " + Strings.grainPercent(s.grain));
 
-            // Film: Grain sample seed
-            seedValueView.setText("#" + s.seed);
+            for (WireModels.BlackMist level : WireModels.BlackMist.values()) {
+                Button button = (Button) mistLevels.getChildAt(level.ordinal());
+                boolean selected = level == s.blackMist;
+                button.setSelected(selected);
+                button.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                styleChip(button, p, selected, false);
+            }
 
             // Print section: Show only what applies to the chosen film
             if (film == null) {
@@ -1684,7 +1689,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 public void onClick(View v) {
                     RenderSettings cur = controller.snapshot().settings;
                     controller.updateSettings(new RenderSettings(
-                            cur.filmId, devIdx, cur.ev, cur.grain, cur.printId, cur.grade, cur.seed, cur.halation, cur.creative
+                            cur.filmId, devIdx, cur.ev, cur.grain, cur.printId, cur.grade, cur.seed, cur.halation, cur.creative, cur.blackMist
                     ));
                 }
             });
@@ -1709,7 +1714,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 public void onClick(View v) {
                     RenderSettings cur = controller.snapshot().settings;
                     controller.updateSettings(new RenderSettings(
-                            cur.filmId, cur.development, cur.ev, cur.grain, cur.printId, gradeIdx, cur.seed, cur.halation, cur.creative
+                            cur.filmId, cur.development, cur.ev, cur.grain, cur.printId, gradeIdx, cur.seed, cur.halation, cur.creative, cur.blackMist
                     ));
                 }
             });
@@ -1749,16 +1754,16 @@ public final class MainActivity extends Activity implements RenderController.Lis
         evValueButton.setText(Strings.formatSignedEv(ev));
         evValueButton.setBackground(UiStyle.button(this, p, false, false));
         evValueButton.setTextColor(moved ? p.markInk : p.sub);
-        evValueButton.setContentDescription(str().exposureLabel + " " + Strings.formatSignedEv(ev) + ". " + str().resetRealFilm);
+        evValueButton.setContentDescription(str().exposureLabel + " " + Strings.formatSignedEv(ev) + ". Reset to 0 EV");
     }
 
     private void updateGrainReadout(double grain) {
         ThemePalette p = pal();
         boolean moved = Math.abs(grain - WireModels.DEFAULT_GRAIN) > 1e-4;
-        grainValueButton.setText(Strings.formatGrain(grain));
+        grainValueButton.setText(Strings.grainPercent(grain));
         grainValueButton.setBackground(UiStyle.button(this, p, false, false));
         grainValueButton.setTextColor(moved ? p.markInk : p.sub);
-        grainValueButton.setContentDescription(str().grainLabel + " " + Strings.formatGrain(grain) + ". " + str().resetRealFilm);
+        grainValueButton.setContentDescription(str().grainLabel + " " + Strings.grainPercent(grain) + ". Reset to 100%");
     }
 
     private void selectFilm(WireModels.FilmInfo film) {
@@ -1768,14 +1773,14 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 ? snap.catalog.resolvePrintForFilm(film, cur.printId)
                 : film.defaultPrint;
         controller.updateSettings(new RenderSettings(
-                film.id, 0, cur.ev, cur.grain, resolvedPrint, 0, cur.seed, cur.halation, cur.creative
+                film.id, 0, cur.ev, cur.grain, resolvedPrint, 0, cur.seed, cur.halation, cur.creative, cur.blackMist
         ));
     }
 
     private void applyEv(double ev) {
         RenderSettings cur = controller.snapshot().settings;
         controller.updateSettings(new RenderSettings(
-                cur.filmId, cur.development, ev, cur.grain, cur.printId, cur.grade, cur.seed, cur.halation, cur.creative
+                cur.filmId, cur.development, ev, cur.grain, cur.printId, cur.grade, cur.seed, cur.halation, cur.creative, cur.blackMist
         ));
     }
 
@@ -1845,7 +1850,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
     private void applyGrain(double grain) {
         RenderSettings cur = controller.snapshot().settings;
         controller.updateSettings(new RenderSettings(
-                cur.filmId, cur.development, cur.ev, grain, cur.printId, cur.grade, cur.seed, cur.halation, cur.creative
+                cur.filmId, cur.development, cur.ev, grain, cur.printId, cur.grade, cur.seed, cur.halation, cur.creative, cur.blackMist
         ));
     }
 
@@ -1861,7 +1866,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
 
     private static double grainFromProgress(int progress) {
         int clamped = Math.max(0, Math.min(GRAIN_STEPS, progress));
-        return Math.round((clamped * 0.1) * 10.0) / 10.0;
+        return clamped / 10.0;
     }
 
     private static int progressFromGrain(double grain) {
@@ -2050,7 +2055,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
                                     cur.grain,
                                     compatible.get(which).id,
                                     0,
-                                    cur.seed, cur.halation, cur.creative
+                                    cur.seed, cur.halation, cur.creative, cur.blackMist
                             ));
                         }
                     }

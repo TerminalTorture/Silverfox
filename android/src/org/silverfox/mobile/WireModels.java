@@ -20,7 +20,7 @@ public final class WireModels {
     public static final double MAX_EV = 3.0;
     public static final double DEFAULT_EV = 0.0;
     public static final double MIN_GRAIN = 0.0;
-    public static final double MAX_GRAIN = 2.0;
+    public static final double MAX_GRAIN = 10.0;
     public static final double DEFAULT_GRAIN = 1.0;
     public static final int DEFAULT_SEED = 1;
 
@@ -402,7 +402,25 @@ public final class WireModels {
         }
     }
 
+    enum BlackMist {
+        OFF("Off"), SUBTLE("Subtle"), MEDIUM("Medium"), STRONG("Strong");
+
+        final String label;
+
+        BlackMist(String label) {
+            this.label = label;
+        }
+
+        static BlackMist restore(String saved) {
+            for (BlackMist level : values()) {
+                if (level.name().equals(saved)) return level;
+            }
+            return OFF;
+        }
+    }
+
     public static final class RenderRequest {
+        final BlackMist blackMist;
         public final String mode;
         public final String film;
         public final int development;
@@ -433,6 +451,13 @@ public final class WireModels {
 
         RenderRequest(String mode, String film, int development, double ev, double grain,
                       String printId, int grade, int seed, double halation, CreativeHalation creative) {
+            this(mode, film, development, ev, grain, printId, grade, seed, halation, creative, BlackMist.OFF);
+        }
+
+        RenderRequest(String mode, String film, int development, double ev, double grain,
+                      String printId, int grade, int seed, double halation, CreativeHalation creative,
+                      BlackMist blackMist) {
+            this.blackMist = blackMist;
             this.creative = MODE_CRYSTAL.equals(mode) ? null : creative;
             this.halation = clampFinite(halation, 0, 5, 1);
             if (!MODE_STATISTICAL.equals(mode) && !MODE_CRYSTAL.equals(mode)) {
@@ -473,6 +498,7 @@ public final class WireModels {
             m.put("film", film);
             m.put("development", Integer.valueOf(development));
             m.put("ev", Double.valueOf(ev));
+            if (blackMist != BlackMist.OFF) m.put("blackMist", blackMist.name().toLowerCase(java.util.Locale.ROOT));
             m.put("grain", Double.valueOf(grain));
             m.put("halation", MODE_CRYSTAL.equals(mode) ? 1.0 : halation);
             if (creative != null) m.put("creativeHalation", creative.fields());

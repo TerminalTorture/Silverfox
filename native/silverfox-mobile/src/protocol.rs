@@ -187,6 +187,8 @@ pub struct RenderRequest {
     pub development: usize,
     pub ev: f64,
     pub grain: f64,
+    #[serde(default, rename = "blackMist")]
+    pub black_mist: silverfox_core::BlackMist,
     #[serde(default = "stock_halation")]
     pub halation: f64,
     #[serde(default, rename = "creativeHalation", deserialize_with = "creative_object")]
@@ -270,10 +272,10 @@ impl RenderRequest {
                 "ev must be a finite number in [-3, 3]",
             ));
         }
-        if !self.grain.is_finite() || !(0.0..=2.0).contains(&self.grain) {
+        if !self.grain.is_finite() || !(0.0..=10.0).contains(&self.grain) {
             return Err(EngineError::new(
                 ErrorCode::BadRequest,
-                "grain must be a finite number in [0, 2]",
+                "grain must be a finite number in [0, 10]",
             ));
         }
         if !self.halation.is_finite() || !(0.0..=5.0).contains(&self.halation) {

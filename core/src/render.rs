@@ -72,6 +72,30 @@ pub enum PrintLight {
     Camera,
 }
 
+/// Highlight diffusion in the lens, before spectral exposure and film halation.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BlackMist {
+    #[default]
+    Off,
+    Subtle,
+    Medium,
+    Strong,
+}
+
+impl BlackMist {
+    pub const ALL: [Self; 4] = [Self::Off, Self::Subtle, Self::Medium, Self::Strong];
+
+    fn strength(self) -> f32 {
+        match self {
+            Self::Off => 0.0,
+            Self::Subtle => 0.12,
+            Self::Medium => 0.36,
+            Self::Strong => 0.72,
+        }
+    }
+}
+
 /// All user settings. Every multiplier is 1 for the real film.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -86,6 +110,7 @@ pub struct Params {
     /// Long side of the film frame.
     pub frame_mm: f64,
     pub filter: Filter,
+    pub black_mist: BlackMist,
     /// Neutralise the scene light before it reaches the film.
     pub neutral_light: bool,
     pub grain: f64,
@@ -118,6 +143,7 @@ impl Default for Params {
             recover: 0.0,
             frame_mm: 36.0,
             filter: Filter::None,
+            black_mist: BlackMist::Off,
             neutral_light: false,
             grain: 1.0,
             halation: 1.0,
@@ -227,8 +253,8 @@ impl Renderer {
         }
         let b = &self.baked.as_ref().unwrap().1;
 
-        let key = format!("{} {} {px} {:?} {} {} {} {:?} {:?}",
-            view.id, film.id, p.filter, p.halation, p.recover, p.neutral_light, view.light, p.creative_halation);
+        let key = format!("{} {} {px} {:?} {} {} {} {:?} {:?} {:?}",
+            view.id, film.id, p.filter, p.halation, p.recover, p.neutral_light, view.light, p.creative_halation, p.black_mist);
         if self.exposure.as_ref().is_none_or(|(k, _)| *k != key) {
             (self.exposure, self.dyes) = (None, None);
             self.exposure = Some((key.clone(), expose(film, &b.table, view, p, px, &[])));
@@ -430,17 +456,39 @@ fn optics<'a>(film: &'a Profile, i: usize, p: &Params, cloud_um: f64) -> Option<
 fn incident<'a>(table: &'a [[f32; 3]], v: View<'a>, p: &Params) -> impl IndexedParallelIterator<Item = [f32; 3]> + 'a {
     let boost = (2f32).powf(p.recover as f32) - 1.0;
     let light = if p.neutral_light { v.light } else { [1.0; 3] };
-    v
-        .rgb
-        .par_iter()
-        .map(move |c| {
-            // How full the fullest camera channel was. A red lamp clips long before its scene colour looks bright.
-            let fill = v.channels.iter().map(|m| m[0] * c[0] + m[1] * c[1] + m[2] * c[2]).fold(0.0, f32::max);
-            let c: [f32; 3] = std::array::from_fn(|k| c[k].max(0.0) / light[k]);
-            let t = ((fill / v.clip - 0.6) / 0.4).clamp(0.0, 1.0);
-            let g = 1.0 + boost * (t * t * (3.0 - 2.0 * t)).powi(2);
-            upsample::lookup(table, c.map(|x| x * g))
+    let strength = p.black_mist.strength();
+    // Scatter only bright scene light. Scale all channels by the same soft knee
+    // so coloured reflections keep their hue. Radius follows the uncropped frame.
+    let highlights = |rgb: [f32; 3]| {
+        let peak = rgb.into_iter().fold(0.0, f32::max);
+        // Input is linear. Start gradually near middle grey so neon and
+        // reflections well below digital clipping can still diffuse.
+        let above = (peak - 0.15).max(0.0);
+        let share = above / (above + 0.14);
+        rgb.map(|v| v.max(0.0) * share * share)
+    };
+    let glow: Option<[halo::Glow; 3]> = (strength > 0.0).then(|| {
+        let sigma = 16.5 / v.px_um_per_mm;
+        std::array::from_fn(|channel| {
+            halo::Glow::new(v.w, v.h, sigma, |i| highlights(v.rgb[i])[channel])
         })
+    });
+    v.rgb.par_iter().enumerate().map(move |(i, &c)| {
+        // How full the fullest camera channel was. A red lamp clips long before its scene colour looks bright.
+        let fill = v.channels.iter().map(|m| m[0] * c[0] + m[1] * c[1] + m[2] * c[2]).fold(0.0, f32::max);
+        let c: [f32; 3] = std::array::from_fn(|k| c[k].max(0.0) / light[k]);
+        let t = ((fill / v.clip - 0.6) / 0.4).clamp(0.0, 1.0);
+        let g = 1.0 + boost * (t * t * (3.0 - 2.0 * t)).powi(2);
+        let mut scene = c.map(|x| x * g);
+        if let Some(glow) = &glow {
+            let here = highlights(v.rgb[i]);
+            for k in 0..3 {
+                let delta = glow[k].at(i % v.w, i / v.w) - here[k];
+                scene[k] += strength * delta / (light[k] * (1.0 + delta.abs()));
+            }
+        }
+        upsample::lookup(table, scene)
+    })
 }
 
 /// Layer interaction (4.4): the log exposure at which each layer effectively develops.
@@ -528,7 +576,12 @@ pub fn grain_spread(px: f64, cloud: f64) -> f64 {
 
 /// Standard normal value fixed to a place on the film, so grain stands still when panning and exports repeat exactly.
 fn normal(x: u32, y: u32, layer: u32, seed: u32) -> f32 {
-    let mut z = ((x as u64) << 32 | y as u64) ^ ((layer as u64) << 20 | seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    // Older saved seeds can occupy the layer bits (including signed Android
+    // seeds). Keep the original stream for ordinary seeds, and move just the
+    // overlapping bits above the seed so two emulsions never share a stream.
+    let overlap = seed & (3 << 20);
+    let stream = u64::from(seed ^ overlap) | (u64::from(layer) << 20) | (u64::from(overlap) << 12);
+    let mut z = ((x as u64) << 32 | y as u64) ^ stream.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let mut next = || {
         z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut r = z;
@@ -541,4 +594,19 @@ fn normal(x: u32, y: u32, layer: u32, seed: u32) -> f32 {
     let u = ((r >> 32) as f32 + 0.5) / 4_294_967_296.0;
     let v = (r as u32) as f32 / 4_294_967_296.0;
     (-2.0 * u.max(1e-10).ln()).sqrt() * (std::f32::consts::TAU * v).cos()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normal;
+
+    #[test]
+    fn layer_noise_stays_independent_for_saved_seeds() {
+        for seed in [1, 1 << 20, 2 << 20, u32::MAX] {
+            for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+                let cross: f32 = (0..4096).map(|x| normal(x, 0, a, seed) * normal(x, 0, b, seed)).sum();
+                assert!((cross / 4096.0).abs() < 0.07);
+            }
+        }
+    }
 }

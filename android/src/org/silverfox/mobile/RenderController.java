@@ -153,7 +153,7 @@ public final class RenderController {
     private Bitmap before;
     private Future<?> task;
     private final PhotoWorkflow.Comparison<Bitmap> comparison = new PhotoWorkflow.Comparison<>();
-    private Runnable delayedComparison;
+    private Runnable delayedComparison, delayedPreview;
     private boolean previousPhoto;
     private boolean closed, posted;
     private long pendingSave;
@@ -249,7 +249,19 @@ public final class RenderController {
         }
     }
 
+    // A single photo uses the same generation-guarded Develop path for live
+    // previews and explicit retries. Batch work and exports stay opt-in.
+    private void schedulePreview() {
+        if (inputFile == null || run.batch()) return;
+        if (delayedPreview != null) main.removeCallbacks(delayedPreview);
+        long generation = run.generation;
+        delayedPreview = () -> process(generation, false, false);
+        main.postDelayed(delayedPreview, 320);
+    }
+
     private void begin(BusyState state) {
+        if (delayedPreview != null) main.removeCallbacks(delayedPreview);
+        delayedPreview = null;
         clearComparison();
         busy = state;
         error = null;
@@ -374,6 +386,7 @@ public final class RenderController {
                     before = preview;
                     plan = header;
                     busy = BusyState.IDLE;
+                    schedulePreview();
                     publish();
                 }
             } catch (Throwable e) {
@@ -422,12 +435,11 @@ public final class RenderController {
             publish();
             return;
         }
-        boolean halationEdit = run.settings.stockComparison().equals(next.stockComparison());
         clearComparison();
         boolean wasRunning = run.running;
         clean(run.snapshot(), null);
-        // Keep the last Develop visible while tuning halation. Its export is invalid.
-        previousPhoto = halationEdit && rendered != null;
+        // Keep the last photo visible until its replacement is ready.
+        previousPhoto = !run.batch() && rendered != null;
         if (!previousPhoto) rendered = null;
         renderFailure = null;
         run.edit(next);
@@ -438,7 +450,7 @@ public final class RenderController {
             if (task != null) task.cancel(true);
             begin(BusyState.IDLE);
         }
-        if (halationEdit) scheduleComparison();
+        schedulePreview();
         publish();
     }
 
@@ -782,6 +794,7 @@ public final class RenderController {
 
     synchronized void shutdown() {
         closed = true;
+        if (delayedPreview != null) main.removeCallbacks(delayedPreview);
         clearComparison();
         listener = null;
         if (task != null) task.cancel(true);

@@ -837,3 +837,37 @@ fn creative_edge_is_local_and_matches_one_shot_at_each_setting() {
     p.creative_halation = None;
     assert!(renderer.render(&library, edge.view(), &p, Space::Srgb).unwrap().rgb == stock.rgb);
 }
+
+#[test]
+fn black_mist_is_local_and_matches_export() {
+    let library = lib();
+    let mut renderer = Renderer::new();
+    // Odd dimensions exercise both sides of the bounded highlight grid.
+    // Include an unclipped reflection below the old 0.35 cutoff.
+    for (w, bright) in [(513, 0.30), (1025, 1.0)] {
+        let h = 95;
+        let photo = Photo::new(w, h, (0..w * h).map(|i| {
+            if i % w < w / 2 { [bright; 3] } else { [0.01; 3] }
+        }).collect());
+        let mut p = Params { halation: 0.0, ..quiet("kodak_portra_400") };
+        let stock = renderer.render(&library, photo.view(), &p, Space::Srgb).unwrap();
+        let near = (h / 2) * w + w / 2 + w / 100;
+        let mut previous = stock.rgb[near][1];
+        for level in silverfox_core::BlackMist::ALL.into_iter().skip(1) {
+            p.black_mist = level;
+            let preview = renderer.render(&library, photo.view(), &p, Space::Srgb).unwrap();
+            let full = silverfox_core::render::render_once(&library, photo.clone(), &p, Space::Srgb).unwrap();
+            assert!(preview.rgb == full.rgb);
+            assert!(preview.rgb[near][1] > previous);
+            previous = preview.rgb[near][1];
+            for x in [w / 4, 3 * w / 4] {
+                let i = h / 2 * w + x;
+                assert!((preview.rgb[i][1] - stock.rgb[i][1]).abs() < 0.0001);
+            }
+        }
+        // Strong must be visible even on the dimmer edge at 1% of the frame.
+        assert!(previous - stock.rgb[near][1] > 0.03);
+        p.black_mist = silverfox_core::BlackMist::Off;
+        assert!(renderer.render(&library, photo.view(), &p, Space::Srgb).unwrap().rgb == stock.rgb);
+    }
+}

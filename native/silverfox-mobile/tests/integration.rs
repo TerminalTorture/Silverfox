@@ -816,10 +816,10 @@ fn rejects_all_invalid_requests_and_write_errors() {
             "development": 0, "ev": 3.5, "grain": 1.0, "print": null, "grade": 0, "seed": 1
         })
         .to_string(),
-        // grain out of [0, 2]
+        // grain out of [0, 10]
         json!({
             "v": 1, "mode": "statistical", "film": "kodak_portra_400",
-            "development": 0, "ev": 0.0, "grain": 2.1, "print": null, "grade": 0, "seed": 1
+            "development": 0, "ev": 0.0, "grain": 10.1, "print": null, "grade": 0, "seed": 1
         })
         .to_string(),
         // Incompatible B&W print for colour film
@@ -1087,4 +1087,34 @@ fn creative_photo_matches_exact_core_settings_in_preview_and_export() {
         assert!(actual == fs::read(&output).unwrap());
         req["creativeHalation"] = response["creativeHalation"].clone();
     }
+}
+
+#[test]
+fn mist_and_extended_grain_reach_preview_and_export() {
+    let tmp = TempDir::new().unwrap();
+    let input = tmp.path().join("lights.png");
+    let output = tmp.path().join("output.jpg");
+    let profiles = real_profiles_dir();
+    let lib = Library::load(&profiles);
+    fs::write(&input, encode_png_rgb(&synthetic_rgb(1051, 175))).unwrap();
+    let mut req = photo_request();
+    req["grain"] = json!(6.5);
+    req["seed"] = json!(-1);
+    req["blackMist"] = json!("medium");
+    for full in [false, true] {
+        req["fullResolution"] = json!(full);
+        render(&profiles, &input, &output, &req.to_string()).unwrap();
+        let mut photo = Photo::load(&input).unwrap();
+        if !full { photo = photo.resized(1024); }
+        let p = Params {
+            film: req["film"].as_str().unwrap().into(),
+            recover: 1.0, grain: 6.5, seed: u32::MAX,
+            black_mist: silverfox_core::BlackMist::Medium,
+            ..Params::default()
+        };
+        let reference = Renderer::new().render(&lib, photo.view(), &p, Space::Srgb).unwrap();
+        assert!(fs::read(&output).unwrap() == export::jpeg(&reference, Space::Srgb, 95).unwrap());
+    }
+    req["blackMist"] = json!("invalid");
+    assert_error_code(render(&profiles, &input, &output, &req.to_string()), "BAD_REQUEST");
 }

@@ -104,9 +104,12 @@ public final class WorkflowSmoke {
 
     private static void testGuidance() {
         Strings w = Strings.EN;
+        check("0% · Off".equals(Strings.grainPercent(0))
+                && "100% · As Shot on Film".equals(Strings.grainPercent(WireModels.DEFAULT_GRAIN))
+                && "1000%".equals(Strings.grainPercent(WireModels.MAX_GRAIN)), "grain scale and reset");
         String help = w.workflow(false, w.saveAction(false));
-        check(help.contains(w.openPhoto + " → " + w.process(false) + " → " + w.saveAction(false))
-                && help.contains("Android") && help.contains("preview"), "photo steps");
+        check(help.contains(w.openPhoto + " → pick a film → " + w.saveAction(false))
+                && help.contains("Android") && help.contains("preview updates automatically"), "photo steps");
         check(w.workflow(false, w.smallerPhoto()).contains(w.smallerPhoto())
                 && w.workflow(false, w.sizeChoice()).contains(w.sizeChoice()), "reduced steps");
         check(w.workflow(true, w.saveAction(true)).contains("JPEG")
@@ -319,8 +322,18 @@ public final class WorkflowSmoke {
         PhotoWorkflow photo = new PhotoWorkflow();
         photo.reset(1);
         RenderSettings chosen = new RenderSettings("kodak_portra_400", 0, 1.5, .7, null, 0, 19);
+        RenderSettings mist = chosen.withBlackMist(WireModels.BlackMist.MEDIUM);
+        check(!chosen.equals(mist) && !chosen.toWireRequest().toJson().contains("blackMist"), "legacy Off");
+        check(mist.withHalation(2).stockComparison().equals(mist), "stock comparison keeps the lens");
+        for (boolean full : new boolean[]{false, true}) {
+            String request = mist.toWireRequest().toJson(full);
+            check(request.contains("\"blackMist\":\"medium\""), "mist on preview and export");
+        }
+        RenderSettings strong = new RenderSettings(chosen.filmId, 0, 0, 10, null, 0, -1);
+        check(strong.grain == 10 && strong.seed == -1, "extended grain and signed seed");
+        check(WireModels.BlackMist.restore(null) == WireModels.BlackMist.OFF, "older settings");
         photo.edit(chosen);
-        check(!photo.running && photo.request == null, "settings never auto-render");
+        check(!photo.running && photo.request == null, "edits invalidate the request before the controller schedules a preview");
         long id = photo.start(false);
         Item preview = new Item("source", Status.PREVIEW, null, "");
         check(photo.record(id, 0, preview), "preview delivered");

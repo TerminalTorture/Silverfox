@@ -43,13 +43,12 @@ public final class Strings {
     public final String exposureLabel = "Exposure";
     public final String exposureHelp = "Light reaching the film. One stop is double.";
     public final String filmStockLabel = "Film stock";
-    public final String filmStockHelp = "Physical emulsion profile: spectral sensitivity, curves, dyes, and grain.";
+    public final String filmStockHelp = "Pick a film to see its colours and grain.";
     public final String developmentLabel = "Development";
     public final String developmentHelp = "The maker's own curves. Pushing adds contrast and grain.";
     public final String grainLabel = "Grain";
-    public final String grainHelp = "The crystals that form the picture. 1.0 is the real film.";
+    public final String grainHelp = "Tap the percentage to reset to 100% · As Shot on Film.";
     public final String seedLabel = "Grain sample";
-    public final String seedHelp = "Changes the seed for your next render.";
     public final String nextSeed = "New sample";
     public final String printLabel = "Print on";
     public final String printHelp = "The paper, print film or scanner that receives the negative.";
@@ -106,6 +105,12 @@ public final class Strings {
         return String.format(Locale.US, "%s%.1f EV", sign, Double.valueOf(Math.abs(rounded)));
     }
 
+    static String grainPercent(double grain) {
+        if (grain == 0) return "0% · Off";
+        if (grain == 1) return "100% · As Shot on Film";
+        return Math.round(grain * 100) + "%";
+    }
+
     public static String formatGrain(double grain) {
         return String.format(Locale.US, "%.1f", Double.valueOf(grain));
     }
@@ -140,7 +145,7 @@ public final class Strings {
     String workflow(boolean batch, String saveLabel) {
         String steps = process(batch) + " → " + saveLabel + " → choose a folder and tap Save in Android’s picker.";
         if (batch) return steps + "\nThe ZIP includes only successfully developed JPEGs.";
-        return openPhoto + " → " + steps + "\nDevelop shows a preview. It doesn’t save a file.";
+        return openPhoto + " → pick a film → " + saveLabel + ". The preview updates automatically. Save in Android’s picker.";
     }
     String sizeChoice() { return "Choose export size"; }
     String maximum() { return "Maximum (original)"; }
@@ -148,11 +153,7 @@ public final class Strings {
     String cacheLost() {
         return "A cached result is missing or damaged. Tap Retry remaining to render it again.";
     }
-    String sampleInfo() { return "What does New sample change?"; }
-    String sampleExplanation() {
-        return "New sample changes only the seed. Film, settings and grain strength stay the same. Tap Develop to see a new grain pattern. At zero strength or without grain data, the photo stays the same.";
-    }
-    String saveAction(boolean batch) { return batch ? "Save Photos ZIP" : "Save Full Resolution"; }
+    String saveAction(boolean batch) { return batch ? "Save Photos ZIP" : savePhoto; }
     String exportSize(String dimensions) {
         return "Maximum export " + dimensions + " px";
     }
@@ -174,7 +175,7 @@ public final class Strings {
         return creative() + " " + strengthValue(effect.strength) + " · " + spreadValue(effect.spread);
     }
     String creativeHelp() {
-        return "Develop only. This artistic glow goes beyond the film profile. Strength adds light to the setting above. Spread sets its reach on film. Tap a value to reset.";
+        return "Add extra glow to the film’s own halation. Tap a value to reset it.";
     }
     String strength() { return "Strength"; }
     String spread() { return "Spread"; }
@@ -192,7 +193,8 @@ public final class Strings {
         if (failed) return "Comparison unavailable. Close and retry.";
         return value + " preview · Hold for 1× stock. Pinch to zoom.";
     }
-    String previousDevelop() { return "Previous Develop. Develop again to save your changes."; }
+    String updatingPreview() { return "Updating preview…"; }
+    String previousDevelop() { return "Previous preview · Changes haven’t been rendered yet."; }
     String original() { return "Original preview"; }
     String holdBefore() { return "Hold to compare. Pinch to zoom."; }
     String process(boolean batch) { return batch ? "Develop batch" : "Develop photo"; }

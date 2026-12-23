@@ -151,6 +151,7 @@ pub fn render_impl(
                 recover: RECOVER_STOPS,
                 frame_mm: FRAME_MM,
                 grain: req.grain,
+                black_mist: req.black_mist,
                 halation: if req.mode == RenderMode::Crystal { 1.0 } else { req.halation },
                 creative_halation: req.creative_halation,
                 print: effective_print.clone(),

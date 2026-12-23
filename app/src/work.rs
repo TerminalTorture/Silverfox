@@ -170,7 +170,7 @@ impl Desk {
         });
     }
 
-    pub fn export(&self, photo: &Arc<Negative>, set: &Params, to: PathBuf, space: Space, every_crystal: bool) {
+    pub fn export(&self, photo: &Arc<Negative>, set: &Params, to: PathBuf, space: Space, every_crystal: bool, width: Option<usize>) {
         let (lib, tell, from, set) = (self.lib.clone(), self.tell.clone(), photo.path.clone(), set.clone());
         thread::spawn(move || {
             let done = || -> Result<PathBuf, String> {
@@ -186,7 +186,11 @@ impl Desk {
                     };
                     render_crystals(&lib, photo.view(), &set, space, &Crystals::default(), &progress)?.0
                 } else {
-                    Renderer::new().render(&lib, photo.view(), &set, space)?
+                    let photo = match width {
+                        Some(width) => photo.resized(width),
+                        None => photo,
+                    };
+                    silverfox_core::render::render_once(&lib, photo, &set, space)?
                 };
                 export::save(&to, &frame, space, 95)?;
                 Ok(to)
@@ -202,7 +206,7 @@ fn develop(lib: &Library, tell: &Teller, tray: &Tray<Order>) {
     loop {
         let Order { photo, set: p, quick } = tray.take();
         // What the light on the film depends on.
-        let key = format!("{} {} {} {:?} {} {} {}", photo.turn, p.film, p.frame_mm, p.filter, p.recover, p.halation, p.neutral_light);
+        let key = format!("{} {} {} {:?} {} {} {} {:?}", photo.turn, p.film, p.frame_mm, p.filter, p.recover, p.halation, p.neutral_light, p.black_mist);
         let stale = have.as_ref().is_none_or(|(k, rough, _)| *k != key || (*rough && !quick));
         if stale {
             have = None;

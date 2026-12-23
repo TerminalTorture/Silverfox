@@ -1,14 +1,23 @@
 # Silverfox
 
-Simulates photographic film physically: scene light as spectra, exposure of each emulsion layer, light scatter and halation, development with layer interaction, grain, dyes, printing and viewing. No LUTs, no filters. The full design is in [docs/FILM_SIM_SPEC.md](docs/FILM_SIM_SPEC.md).
+Simulates photographic film physically: scene light as spectra, exposure of each emulsion layer, light scatter and halation, development with layer interaction, grain, dyes, printing and viewing. Optional Black Mist diffuses highlights before film exposure. The full design is in [docs/FILM_SIM_SPEC.md](docs/FILM_SIM_SPEC.md).
 
 Open a photo in the Silverfox desktop app (`silverfox`), or use `silverfox-cli` from a terminal. See [Linux on x86_64](#linux-on-x86_64) for the native build and download instructions.
+
+Pick a film to start. For glow around bright lights, choose **Black Mist** under **Camera**. Export uses the original resolution by default. **Save a smaller copy** develops the original at half size, up to a 4096 px long edge.
+
+### How Black Mist works
+
+The engine takes a gradually increasing share of bright scene light and spreads it to nearby pixels before film exposure. It subtracts the contribution at the source and adds the diffused light back, with a soft limit on large changes. The spread scales with the image size. A red lamp casts red light and a neutral window adds no tint of its own. Film halation still happens separately.
+
+This is a simplified optical scattering model. The settings are visual strengths and do not correspond to measured grades of a particular lens filter. Try **Subtle** on portraits, **Medium** for reflections or **Strong** for pronounced glow around lamps.
 
 ## Use
 
 ```
 silverfox-cli list
 silverfox-cli render photo.nef out.jpg --film kodak_portra_400
+silverfox-cli render photo.nef glow.jpg --film kodak_portra_400 --black-mist subtle
 silverfox-cli render photo.nef out.tif --film kodak_tri_x_400 --filter Red25 --grade 4
 silverfox-cli render photo.nef out.jpg --film kodak_tri_x_400 --developer 1 --minutes 11 --celsius 20 --ev -1
 silverfox-cli render photo.nef out.jpg --film kodak_portra_400 --crystals
@@ -27,6 +36,7 @@ Run these commands from the folder containing `profiles/`, or add `--profiles /p
 | Camera | `--ev`, `--meter` | Exposure of the film in stops, or metered for mid grey |
 | | `--recover` | Stops given back to lights the digital camera clipped. 3 to 5 makes lamps at night glow. RAW files with one or two clipped channels are repaired by themselves |
 | | `--neutral-light` | Takes the colour of the light out before the film sees it |
+| | `--black-mist` | Off (default), Subtle, Medium or Strong. Spreads bright reflections and lights before film exposure |
 | | `--filter` | Yellow8, DeepYellow15, Orange21, Red25, Green58, Cooling80A, Warming85B |
 | Film | `--film`, `--frame` | One of 30 films; size of the frame in mm, which sets grain, halation and sharpness |
 | | `--halation`, `--interaction`, `--grain` | 1 is the real film |

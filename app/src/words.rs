@@ -172,6 +172,7 @@ pub enum Ctl {
     Ev,
     Recover,
     Filter,
+    BlackMist,
     Frame,
     Development,
     Minutes,
@@ -195,6 +196,7 @@ impl Ctl {
         let all = match self {
             Ctl::Ev => ["Exposure", "Light reaching the film. One stop is double.", "노출", "필름이 받는 빛입니다. 1스톱은 두 배입니다."],
             Ctl::Recover => ["Highlight recovery", "Light the digital camera lost in blown-out spots. 3 to 5 makes lamps at night glow.", "하이라이트 복원", "디지털 카메라가 놓친 밝은 빛입니다. 3~5면 밤의 전등이 번집니다."],
+            Ctl::BlackMist => ["Black Mist", "Soft glow around bright lights and reflections.", "블랙 미스트", "밝은 빛과 반사광 주변이 부드럽게 번집니다."],
             Ctl::Filter => ["Camera filter", "Glass in front of the lens. Exposure is corrected for you.", "카메라 필터", "렌즈 앞에 끼우는 유리입니다. 노출은 자동으로 보정됩니다."],
             Ctl::Frame => ["Film format", "Size of the negative. Larger film shows finer grain.", "필름 판형", "네거티브의 크기입니다. 클수록 입자가 곱게 보입니다."],
             Ctl::Development => ["Development", "The maker's own curves. Pushing adds contrast and grain.", "현상", "제조사가 측정한 곡선입니다. 푸시하면 대비와 입자가 늘어납니다."],

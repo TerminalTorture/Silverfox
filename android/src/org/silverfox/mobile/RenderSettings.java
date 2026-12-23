@@ -8,6 +8,7 @@ final class RenderSettings {
     public final double ev;
     public final double grain, halation;
     final WireModels.CreativeHalation creative;
+    final WireModels.BlackMist blackMist;
     public final String printId;
     public final int grade;
     public final int seed;
@@ -31,6 +32,13 @@ final class RenderSettings {
 
     RenderSettings(String filmId, int development, double ev, double grain,
                    String printId, int grade, int seed, double halation, WireModels.CreativeHalation creative) {
+        this(filmId, development, ev, grain, printId, grade, seed, halation, creative, WireModels.BlackMist.OFF);
+    }
+
+    RenderSettings(String filmId, int development, double ev, double grain,
+                   String printId, int grade, int seed, double halation, WireModels.CreativeHalation creative,
+                   WireModels.BlackMist blackMist) {
+        this.blackMist = blackMist;
         this.creative = creative;
         this.halation = clamp(halation, 0, 5, 1);
         this.filmId = (filmId == null || filmId.isEmpty()) ? WireModels.DEFAULT_FILM_ID : filmId;
@@ -54,12 +62,16 @@ final class RenderSettings {
         );
     }
 
+    RenderSettings withBlackMist(WireModels.BlackMist level) {
+        return new RenderSettings(filmId, development, ev, grain, printId, grade, seed, halation, creative, level);
+    }
+
     RenderSettings withHalation(double value) {
-        return new RenderSettings(filmId, development, ev, grain, printId, grade, seed, value, creative);
+        return new RenderSettings(filmId, development, ev, grain, printId, grade, seed, value, creative, blackMist);
     }
 
     RenderSettings withCreative(WireModels.CreativeHalation effect) {
-        return new RenderSettings(filmId, development, ev, grain, printId, grade, seed, halation, effect);
+        return new RenderSettings(filmId, development, ev, grain, printId, grade, seed, halation, effect, blackMist);
     }
 
     RenderSettings stockComparison() {
@@ -68,7 +80,7 @@ final class RenderSettings {
 
     RenderSettings newSample() {
         int next = seed == Integer.MAX_VALUE || seed == -1 ? 1 : seed + 1;
-        return new RenderSettings(filmId, development, ev, grain, printId, grade, next, halation, creative);
+        return new RenderSettings(filmId, development, ev, grain, printId, grade, next, halation, creative, blackMist);
     }
 
     public RenderSettings normalizeForCatalog(WireModels.Catalog catalog) {
@@ -88,11 +100,11 @@ final class RenderSettings {
                 resolvedGrade = grade;
             }
         }
-        return new RenderSettings(film.id, dev, ev, grain, resolvedPrint, resolvedGrade, seed, halation, creative);
+        return new RenderSettings(film.id, dev, ev, grain, resolvedPrint, resolvedGrade, seed, halation, creative, blackMist);
     }
 
     public WireModels.RenderRequest toWireRequest() {
-        return new WireModels.RenderRequest(WireModels.MODE_STATISTICAL, filmId, development, ev, grain, printId, grade, seed, halation, creative);
+        return new WireModels.RenderRequest(WireModels.MODE_STATISTICAL, filmId, development, ev, grain, printId, grade, seed, halation, creative, blackMist);
     }
 
     private static double clamp(double v, double lo, double hi, double def) {
@@ -121,6 +133,7 @@ final class RenderSettings {
                 && Double.compare(ev, other.ev) == 0
                 && Double.compare(grain, other.grain) == 0
                 && Double.compare(halation, other.halation) == 0
+                && blackMist == other.blackMist
                 && Objects.equals(creative, other.creative)
                 && grade == other.grade
                 && seed == other.seed
@@ -137,6 +150,7 @@ final class RenderSettings {
                 Double.valueOf(grain),
                 Double.valueOf(halation),
                 creative,
+                blackMist,
                 printId,
                 Integer.valueOf(grade),
                 Integer.valueOf(seed)

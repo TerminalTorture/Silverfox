@@ -20,6 +20,7 @@ silverfox-cli render PHOTO OUT.jpg|OUT.tif --film ID [options]
   --ev N          film exposure in stops        --meter       expose for mid grey
   --width N       long side of the output       --frame MM    long side of the film frame (36)
   --filter NAME   Yellow8, Red25, Cooling80A... --light NAME  Daylight, Film or Camera
+  --black-mist off|subtle|medium|strong     lens diffusion (off by default)
   --grain N  --halation N  --interaction N      multipliers, 1 = the real film
   --recover N     stops added to blown-out lights; 3 to 5 gives lamps at night a real glow
   --brightness N  --yellow N  --magenta N       print controls
@@ -85,6 +86,11 @@ fn run() -> Result<(), String> {
             (p.glare, p.seed) = (num("--glare", p.glare)?, num("--seed", 1.0)? as u32);
             p.neutral_light = args.iter().any(|a| a == "--neutral-light");
             p.auto_print = !args.iter().any(|a| a == "--fixed-print");
+            if let Some(level) = opt("--black-mist") {
+                p.black_mist = silverfox_core::BlackMist::ALL.into_iter()
+                    .find(|v| format!("{v:?}").eq_ignore_ascii_case(level))
+                    .ok_or_else(|| format!("unknown Black Mist strength {level}"))?;
+            }
             if let Some(f) = opt("--filter") {
                 p.filter = Filter::ALL.into_iter().find(|x| format!("{x:?}").eq_ignore_ascii_case(f)).ok_or_else(|| format!("unknown filter {f}"))?;
             }

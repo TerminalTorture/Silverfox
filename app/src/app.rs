@@ -17,7 +17,7 @@ use eframe::{
     egui_wgpu::RenderState,
 };
 use silverfox_core::{
-    Agitation, Filter, Lab, Library, Live, Params, PrintLight, Profile,
+    Agitation, BlackMist, Filter, Lab, Library, Live, Params, PrintLight, Profile,
     bake::Space,
     live::Crystal,
     profile::Polarity,
@@ -119,6 +119,7 @@ pub struct App {
     exporting: Option<f32>,
     format: usize,
     every: bool,
+    smaller: bool,
 }
 
 impl App {
@@ -164,6 +165,7 @@ impl App {
             exporting: None,
             format: 0,
             every: false,
+            smaller: false,
         }
     }
 
@@ -275,6 +277,12 @@ impl App {
         let camera = vec![
             Item { id: Ctl::Ev, moved: ev.moved(), text: format!("{} EV", signed(s.ev, 1)), kind: Kind::Dial { n: ev, tick: 1.0 / 3.0, number: 1.0, plus: true, blank: false } },
             fader(Ctl::Recover, range(s.recover, self.usual_recovery(), 0.0, 5.0, 0.5), format!("{:.1} EV", s.recover)),
+            chips(
+                Ctl::BlackMist,
+                (if ko { ["끔", "약하게", "보통", "강하게"] } else { ["Off", "Subtle", "Medium", "Strong"] })
+                    .map(|name| (name.to_string(), true)).to_vec(),
+                Some(s.black_mist as usize),
+            ),
             pick(Ctl::Filter, FILTERS[Filter::ALL.iter().position(|x| *x == s.filter).unwrap_or(0)][ko as usize].into()),
             chips(
                 Ctl::Frame,
@@ -396,6 +404,7 @@ impl App {
                 _ => {}
             },
             Act::Choose(c, i) => match c {
+                Ctl::BlackMist => s.black_mist = BlackMist::ALL[i],
                 Ctl::Filter => s.filter = Filter::ALL[i.min(Filter::ALL.len() - 1)],
                 Ctl::Frame => s.frame_mm = FRAMES[i.min(2)],
                 Ctl::Agitation => s.lab.agitation = AGITATIONS[i.min(2)],
@@ -429,6 +438,10 @@ impl App {
         self.reveal = true;
     }
 
+    fn export_width(&self) -> Option<usize> {
+        self.photo.as_ref().filter(|_| self.smaller).map(|photo| photo.full.div_ceil(2).min(4096))
+    }
+
     /// The same settings for the command-line program.
     fn command(&self) -> String {
         let s = &self.set;
@@ -458,6 +471,9 @@ impl App {
         if s.lab.agitation != Agitation::Normal {
             o += &format!(" --agitation {:?}", s.lab.agitation);
         }
+        if s.black_mist != BlackMist::Off {
+            o += &format!(" --black-mist {:?}", s.black_mist);
+        }
         if s.filter != Filter::None {
             o += &format!(" --filter {:?}", s.filter);
         }
@@ -472,6 +488,8 @@ impl App {
         }
         if self.every {
             o += " --crystals";
+        } else if let Some(width) = self.export_width() {
+            o += &format!(" --width {width}");
         }
         o
     }
@@ -492,7 +510,7 @@ impl App {
             return;
         }
         (self.menu, self.exporting) = (Menu::None, Some(0.0));
-        self.desk.export(&photo, &self.set, to, if self.format == 1 { Space::DisplayP3 } else { Space::Srgb }, self.every);
+        self.desk.export(&photo, &self.set, to, if self.format == 1 { Space::DisplayP3 } else { Space::Srgb }, self.every, self.export_width());
     }
 
     // ---- the window
@@ -1172,7 +1190,7 @@ impl App {
         let (w, t) = (self.words(), self.theme());
         let (size, corner, rows) = match &self.menu {
             Menu::Photo => (vec2(250.0, 20.0 + 42.0 * if self.photo.is_some() { 4.0 } else { 3.0 }), pos2(full.left() + PAD, full.top() + 70.0), Vec::new()),
-            Menu::Export => (vec2(328.0, 20.0 + 3.0 * 58.0 + 64.0 + 122.0), pos2(full.right() - PAD - 328.0, full.top() + 70.0), Vec::new()),
+            Menu::Export => (vec2(328.0, 20.0 + 3.0 * 58.0 + 112.0 + 122.0), pos2(full.right() - PAD - 328.0, full.top() + 70.0), Vec::new()),
             Menu::Pick(c, r) => {
                 let (names, _) = self.choices(*c);
                 let h = 20.0 + 40.0 * names.len() as f32;
@@ -1227,8 +1245,15 @@ impl App {
                     k.text(pos2(inner.left() + 12.0, y + 36.0), Align2::LEFT_CENTER, w.crystals_help, 14.0, false, t.sub);
                     if k.switch(Id::new("every"), pos2(inner.right() - 60.0, y + 12.0), self.every, w.crystals) {
                         self.every = !self.every;
+                        self.smaller = false;
                     }
-                    let b = |i: f32| Rect::from_min_size(pos2(inner.left() + 6.0, y + 62.0 + i * 52.0), vec2(inner.width() - 12.0, 40.0));
+                    let smaller = if self.ko { "작은 사진으로 저장" } else { "Save a smaller copy" };
+                    k.text(pos2(inner.left() + 12.0, y + 78.0), Align2::LEFT_CENTER, smaller, 15.0, true, t.ink);
+                    if k.switch(Id::new("smaller"), pos2(inner.right() - 60.0, y + 74.0), self.smaller, smaller) {
+                        self.smaller = !self.smaller;
+                        self.every = false;
+                    }
+                    let b = |i: f32| Rect::from_min_size(pos2(inner.left() + 6.0, y + 110.0 + i * 52.0), vec2(inner.width() - 12.0, 40.0));
                     let label = match self.exporting {
                         Some(v) if v > 0.0 => format!("{} {:.0} %", w.exporting, v * 100.0),
                         Some(_) => w.exporting.to_string(),

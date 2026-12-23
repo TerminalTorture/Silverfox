@@ -283,6 +283,31 @@ impl CreativeHalation {
             x * (x / (x + 0.18))
         };
 
+        let glow = Glow::new(w, h, self.spread * 1000.0 / px, |i| hot(incident[i]));
+        let gain = 1.65 * tint * (self.strength / 100.0) as f32;
+        exposed.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+            for (x, v) in row.iter_mut().enumerate() {
+                let i = y * w + x;
+                let blurred = glow.at(x, y);
+                let spill = (blurred - hot(incident[i])).max(0.0);
+                // Soft shoulder for bright banks of lights, before layer weighting.
+                *v += gain * spill / (1.0 + 2.0 * spill);
+            }
+        });
+    }
+}
+
+/// A bounded, mirrored highlight field shared by lens diffusion and layer halation.
+pub(crate) struct Glow {
+    grid: Vec<f32>,
+    gw: usize,
+    gh: usize,
+    dx: f64,
+    dy: f64,
+}
+
+impl Glow {
+    pub(crate) fn new(w: usize, h: usize, sigma_px: f64, highlight: impl Fn(usize) -> f32 + Sync) -> Self {
         // Area-average *after* isolating highlights so small lamps survive.
         // At most 1024² floats per grid (12 MiB including both transposes).
         let step = w.max(h).div_ceil(1024);
@@ -292,7 +317,7 @@ impl CreativeHalation {
         if step == 1 {
             grid.par_chunks_mut(gw).enumerate().for_each(|(y, row)| {
                 for (x, cell) in row.iter_mut().enumerate() {
-                    *cell = hot(incident[y * w + x]);
+                    *cell = highlight(y * w + x);
                 }
             });
         } else {
@@ -313,7 +338,7 @@ impl CreativeHalation {
                     for (j, wy) in overlaps(y, h, gh) {
                         let mut line = 0.0;
                         for (i, wx) in xs.clone() {
-                            line += wx * hot(incident[j * w + i]) as f64;
+                            line += wx * highlight(j * w + i) as f64;
                         }
                         sum += wy * line;
                     }
@@ -327,7 +352,7 @@ impl CreativeHalation {
         // shoulders. Split variance over three passes for a rounder profile.
         // Below 2 px gaussian() already samples the Gaussian directly.
         let kernel = |spacing: f64| {
-            let sigma = (self.spread * 1000.0 / (px * spacing)).min(64.0);
+            let sigma = (sigma_px / spacing).min(64.0);
             let passes = if sigma >= 2.0 { 3 } else { 1 };
             (passes, sigma / (passes as f64).sqrt())
         };
@@ -358,28 +383,23 @@ impl CreativeHalation {
                 }
             }
         }
+        Self { grid, gw, gh, dx, dy }
+    }
+
+    pub(crate) fn at(&self, x: usize, y: usize) -> f32 {
+        let Self { ref grid, gw, gh, dx, dy } = *self;
+        if dx == 1.0 && dy == 1.0 {
+            return grid[y * gw + x];
+        }
         let axis = |i: usize, n: usize, spacing: f64| {
             let t = (i as f64 + 0.5) / spacing - 0.5;
             let k = t.floor() as isize;
             (mirror(k, n), mirror(k + 1, n), (t - k as f64) as f32)
         };
-        let gain = 1.65 * tint * (self.strength / 100.0) as f32;
-        exposed.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-            let (a, b, fy) = axis(y, gh, dy);
-            for (x, v) in row.iter_mut().enumerate() {
-                let i = y * w + x;
-                let blurred = if step == 1 {
-                    grid[i]
-                } else {
-                    let (l, r, fx) = axis(x, gw, dx);
-                    let sample = |j| grid[j * gw + l] * (1.0 - fx) + grid[j * gw + r] * fx;
-                    sample(a) * (1.0 - fy) + sample(b) * fy
-                };
-                let spill = (blurred - hot(incident[i])).max(0.0);
-                // Soft shoulder for bright banks of lights, before layer weighting.
-                *v += gain * spill / (1.0 + 2.0 * spill);
-            }
-        });
+        let (a, b, fy) = axis(y, gh, dy);
+        let (l, r, fx) = axis(x, gw, dx);
+        let sample = |j| grid[j * gw + l] * (1.0 - fx) + grid[j * gw + r] * fx;
+        sample(a) * (1.0 - fy) + sample(b) * fy
     }
 }
 
