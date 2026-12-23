@@ -40,7 +40,7 @@ pub(crate) fn transpose<T: Copy + Default + Send + Sync>(a: &[T], w: usize, h: u
     out
 }
 
-fn rows(a: &mut [f32], w: usize, sigma: f64) {
+pub(crate) fn rows(a: &mut [f32], w: usize, sigma: f64) {
     if sigma < 2.0 {
         let r = (4.0 * sigma).ceil() as usize;
         let k: Vec<f64> = (0..=r).map(|i| (-0.5 * (i as f64 / sigma).powi(2)).exp()).collect();

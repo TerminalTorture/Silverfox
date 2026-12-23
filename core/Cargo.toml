@@ -4,13 +4,17 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+default = ["raw"]
+raw = ["dep:rawler"]
+
 [[bin]]
 name = "silverfox-cli"
 path = "src/bin/cli.rs"
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff"] }
-rawler = "=0.8.0"
+rawler = { version = "=0.8.0", optional = true }
 rayon = "1"
 rustfft = "6"
 serde = { version = "1", features = ["derive"] }

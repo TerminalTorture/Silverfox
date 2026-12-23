@@ -1,0 +1,8 @@
+build/
+*.apk
+*.apk.idsig
+*.keystore
+*.jks
+*.class
+*.dex
+out/

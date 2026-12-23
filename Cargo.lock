@@ -3315,6 +3315,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "silverfox-mobile"
+version = "0.1.0"
+dependencies = [
+ "fdeflate",
+ "image",
+ "jni",
+ "rawler",
+ "rayon",
+ "serde",
+ "serde_json",
+ "silverfox-core",
+ "tempfile",
+]
+
+[[package]]
 name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="silver_body">#FFDFE1E5</color>
+    <color name="silver_lift">#FFE9EBEE</color>
+    <color name="silver_pit">#FFCDD0D6</color>
+    <color name="silver_ink">#FF23252A</color>
+    <color name="silver_sub">#FF535760</color>
+    <color name="silver_mark">#FFDD4A07</color>
+    <color name="silver_mark_ink">#FFA43502</color>
+
+    <color name="dark_body">#FF2B2D31</color>
+    <color name="dark_lift">#FF33363B</color>
+    <color name="dark_pit">#FF202226</color>
+    <color name="dark_ink">#FFEEF0F2</color>
+    <color name="dark_sub">#FFA9ADB6</color>
+    <color name="dark_mark">#FFFF7A33</color>
+    <color name="dark_mark_ink">#FFFF9257</color>
+</resources>

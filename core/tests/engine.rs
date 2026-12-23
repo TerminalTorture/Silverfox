@@ -770,3 +770,70 @@ fn tables_rebuild_the_live_picture() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[test]
+fn one_shot_export_matches_every_cached_pixel() {
+    let library = lib();
+    let mut rng = random(53);
+    for (id, w, h) in [("kodak_portra_400", 323, 217), ("kodak_tri_x_400", 125, 267), ("fujifilm_velvia_100", 301, 89)] {
+        // Uneven borders, sparse clipped highlights and texture exercise the
+        // entire padded FFT, interaction, deterministic grain and print.
+        let rgb = (0..w * h).map(|i| {
+            if i % 127 == 0 { [1.0, 0.95, 0.7] } else { std::array::from_fn(|_| (rng() * 0.45) as f32) }
+        }).collect();
+        let photo = Photo::new(w, h, rgb);
+        let p = Params { film: id.into(), recover: 1.0, frame_mm: 3.0, seed: 777, ..Params::default() };
+        let reference = Renderer::new().render(&library, photo.view(), &p, Space::Srgb).unwrap();
+        let actual = silverfox_core::render::render_once(&library, photo, &p, Space::Srgb).unwrap();
+        assert_eq!((actual.w, actual.h), (w, h));
+        assert_eq!(actual.rgb.len(), w * h);
+        for (i, (a, b)) in actual.rgb.iter().zip(&reference.rgb).enumerate() {
+            assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits), "{id} pixel {i}");
+        }
+    }
+}
+
+#[test]
+fn creative_edge_is_local_and_matches_one_shot_at_each_setting() {
+    let library = lib();
+    let mut renderer = Renderer::new();
+    let (w, h) = (1152, 96);
+    let edge = Photo::new(w, h, (0..w * h).map(|i| {
+        let x = i % w;
+        if x < w / 2 { [1.0; 3] } else { [0.015; 3] }
+    }).collect());
+    let mut p = Params { recover: 1.0, ..quiet("kodak_portra_400") };
+    let stock = renderer.render(&library, edge.view(), &p, Space::Srgb).unwrap();
+    for (strength, spread) in [(0.0, 0.45), (35.0, 0.45), (100.0, 0.45), (100.0, 1.20)] {
+        p.creative_halation = Some(halo::CreativeHalation { strength, spread });
+        let cached = renderer.render(&library, edge.view(), &p, Space::Srgb).unwrap();
+        let full = silverfox_core::render::render_once(&library, edge.clone(), &p, Space::Srgb).unwrap();
+        assert!(cached.rgb == full.rgb, "preview/export differ");
+        let band = |lo: usize, hi: usize| {
+            let mut delta = [0.0; 3];
+            for y in 0..h {
+                for x in lo..hi {
+                    let i = y * w + x;
+                    for k in 0..3 {
+                        delta[k] += (full.rgb[i][k] - stock.rgb[i][k]).abs() as f64;
+                    }
+                }
+            }
+            delta.map(|v| v * 255.0 / ((hi - lo) * h) as f64)
+        };
+        let near = band(w / 2 + 6, w / 2 + 18);
+        let tail = band(w / 2 + 48, w / 2 + 64);
+        let bright = band(0, 128);
+        let dark = band(w - 128, w);
+        println!("edge strength {strength} spread {spread} near {near:.3?} tail {tail:.3?} bright {bright:.5?} dark {dark:.5?}");
+        assert!(bright.into_iter().chain(dark).all(|v| v < 0.01));
+        if strength == 0.0 {
+            assert!(stock.rgb == full.rgb);
+        } else {
+            assert!(near[0] > 20.0 && near[0] > near[2] * 2.0);
+            assert_eq!(tail[0] > 10.0, spread > 1.0);
+        }
+    }
+    p.creative_halation = None;
+    assert!(renderer.render(&library, edge.view(), &p, Space::Srgb).unwrap().rgb == stock.rgb);
+}

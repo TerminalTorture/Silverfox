@@ -3,9 +3,12 @@
 use crate::{
     bake::decode,
     render::View,
-    spectra::{M3, MID, P3, REC2020, SRGB, V3, apply, cie, inv, mul, rgb_to_xyz, scene_to_xyz55, white},
+    spectra::{M3, MID, P3, REC2020, SRGB, apply, inv, mul, rgb_to_xyz},
 };
+#[cfg(feature = "raw")]
+use crate::spectra::{V3, cie, scene_to_xyz55, white};
 use image::{DynamicImage, ImageDecoder, ImageReader};
+#[cfg(feature = "raw")]
 use rawler::{
     decoders::RawDecodeParams,
     imgop::{
@@ -15,13 +18,15 @@ use rawler::{
     rawsource::RawSource,
 };
 use rayon::prelude::*;
+#[cfg(feature = "raw")]
+use std::panic;
 use std::{
-    panic,
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
 };
 
 /// Where a correctly metered mid grey sits below sensor saturation: 10 / 78, from ISO 12232's saturation speed.
+#[cfg(feature = "raw")]
 const RAW_MID: f64 = 10.0 / 78.0;
 
 const RAW_EXT: &[&str] = &[
@@ -58,9 +63,13 @@ fn extension(path: &Path) -> String {
     path.extension().unwrap_or_default().to_string_lossy().to_lowercase()
 }
 
+pub fn is_raw_extension(path: &Path) -> bool {
+    RAW_EXT.contains(&extension(path).as_str())
+}
+
 pub fn is_supported(path: &Path) -> bool {
     let e = extension(path);
-    RAW_EXT.contains(&e.as_str()) || IMAGE_EXT.contains(&e.as_str())
+    (cfg!(feature = "raw") && RAW_EXT.contains(&e.as_str())) || IMAGE_EXT.contains(&e.as_str())
 }
 
 impl Photo {
@@ -70,13 +79,52 @@ impl Photo {
     }
 
     pub fn load(path: &Path) -> Result<Photo, String> {
-        if RAW_EXT.contains(&extension(path).as_str()) {
-            // The RAW decoder can panic on unusual files; that must not take the app down.
-            let path = path.to_owned();
-            panic::catch_unwind(move || load_raw(&path)).unwrap_or_else(|_| Err("this RAW format is not supported".into()))
+        if is_raw_extension(path) {
+            #[cfg(feature = "raw")]
+            {
+                // The RAW decoder can panic on unusual files; that must not take the app down.
+                let path = path.to_owned();
+                panic::catch_unwind(move || load_raw(&path)).unwrap_or_else(|_| Err("this RAW format is not supported".into()))
+            }
+            #[cfg(not(feature = "raw"))]
+            {
+                Err("RAW files are not supported in this build".into())
+            }
         } else {
             load_image(path)
         }
+    }
+
+    /// Decode an already-constructed image decoder using EXIF orientation, ICC colour recognition, and linear Rec.2020 conversion.
+    pub fn from_decoder<D: ImageDecoder>(mut dec: D) -> Result<Photo, image::ImageError> {
+        let orientation = dec.orientation()?;
+        let icc = dec.icc_profile().ok().flatten().unwrap_or_default();
+        let mut im = DynamicImage::from_decoder(dec)?;
+        im.apply_orientation(orientation);
+        Ok(Photo::from_oriented_image(im, &icc))
+    }
+
+    /// Convert an already-oriented image with optional ICC profile bytes to linear Rec.2020 scene light.
+    pub fn from_oriented_image(im: DynamicImage, icc: &[u8]) -> Photo {
+        let im = im.into_rgb32f();
+        let (w, h) = (im.width() as usize, im.height() as usize);
+
+        // ponytail: recognises the two common wide spaces by name; anything else is read as sRGB. A full ICC engine if that bites.
+        let named = |n: &str| {
+            let wide: Vec<u8> = n.bytes().flat_map(|b| [0, b]).collect();
+            icc.windows(n.len()).any(|s| s == n.as_bytes()) || icc.windows(wide.len()).any(|s| s == wide)
+        };
+        const ADOBE: [[f64; 2]; 3] = [[0.64, 0.33], [0.21, 0.71], [0.15, 0.06]];
+        let (primaries, adobe) = if named("Display P3") { (&P3, false) } else if named("Adobe RGB") { (&ADOBE, true) } else { (&SRGB, false) };
+        let m = mul(&inv(&rgb_to_xyz(&REC2020)), &rgb_to_xyz(primaries));
+        let curve: Vec<f32> = (0..=4096).map(|i| i as f64 / 4096.0).map(|v| (if adobe { v.powf(563.0 / 256.0) } else { decode(v) }) as f32).collect();
+        let linear = |v: f32| {
+            let t = v.clamp(0.0, 1.0) * 4096.0;
+            let i = (t as usize).min(4095);
+            curve[i] + (curve[i + 1] - curve[i]) * (t - i as f32)
+        };
+        let rgb = im.into_raw().par_chunks_exact(3).map(|c| transform(&m, [linear(c[0]), linear(c[1]), linear(c[2])])).collect();
+        Photo { channels: single(&inv(&m)), ..Photo::new(w, h, rgb) }
     }
 
     pub fn view(&self) -> View<'_> {
@@ -151,6 +199,7 @@ impl Photo {
     }
 
     /// Apply an EXIF orientation given as (transpose, flip horizontally, flip vertically), flips first.
+    #[cfg(feature = "raw")]
     fn oriented(self, (transpose, flip_x, flip_y): (bool, bool, bool)) -> Photo {
         if !(transpose || flip_x || flip_y) {
             return self;
@@ -173,30 +222,8 @@ impl Photo {
 fn load_image(path: &Path) -> Result<Photo, String> {
     let text = |e: image::ImageError| e.to_string();
     let reader = ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| e.to_string())?;
-    let mut dec = reader.into_decoder().map_err(text)?;
-    let orientation = dec.orientation().map_err(text)?;
-    let icc = dec.icc_profile().ok().flatten().unwrap_or_default();
-    let mut im = DynamicImage::from_decoder(dec).map_err(text)?;
-    im.apply_orientation(orientation);
-    let im = im.into_rgb32f();
-    let (w, h) = (im.width() as usize, im.height() as usize);
-
-    // ponytail: recognises the two common wide spaces by name; anything else is read as sRGB. A full ICC engine if that bites.
-    let named = |n: &str| {
-        let wide: Vec<u8> = n.bytes().flat_map(|b| [0, b]).collect();
-        icc.windows(n.len()).any(|s| s == n.as_bytes()) || icc.windows(wide.len()).any(|s| s == wide)
-    };
-    const ADOBE: [[f64; 2]; 3] = [[0.64, 0.33], [0.21, 0.71], [0.15, 0.06]];
-    let (primaries, adobe) = if named("Display P3") { (&P3, false) } else if named("Adobe RGB") { (&ADOBE, true) } else { (&SRGB, false) };
-    let m = mul(&inv(&rgb_to_xyz(&REC2020)), &rgb_to_xyz(primaries));
-    let curve: Vec<f32> = (0..=4096).map(|i| i as f64 / 4096.0).map(|v| (if adobe { v.powf(563.0 / 256.0) } else { decode(v) }) as f32).collect();
-    let linear = |v: f32| {
-        let t = v.clamp(0.0, 1.0) * 4096.0;
-        let i = (t as usize).min(4095);
-        curve[i] + (curve[i + 1] - curve[i]) * (t - i as f32)
-    };
-    let rgb = im.into_raw().par_chunks_exact(3).map(|c| transform(&m, [linear(c[0]), linear(c[1]), linear(c[2])])).collect();
-    Ok(Photo { channels: single(&inv(&m)), ..Photo::new(w, h, rgb) })
+    let dec = reader.into_decoder().map_err(text)?;
+    Photo::from_decoder(dec).map_err(text)
 }
 
 fn single(m: &M3) -> [[f32; 3]; 3] {
@@ -208,6 +235,7 @@ fn transform(m: &M3, c: [f32; 3]) -> [f32; 3] {
     apply(m, c.map(|v| v as f64)).map(|v| v.max(0.0) as f32)
 }
 
+#[cfg(feature = "raw")]
 fn load_raw(path: &Path) -> Result<Photo, String> {
     let text = |e: rawler::RawlerError| e.to_string();
     let src = RawSource::new(path).map_err(|e| e.to_string())?;
@@ -215,10 +243,22 @@ fn load_raw(path: &Path) -> Result<Photo, String> {
     let wanted = RawDecodeParams::default();
     let raw = decoder.raw_image(&src, &wanted, false).map_err(text)?;
     let meta = decoder.raw_metadata(&src, &wanted).map_err(text)?;
+    let turn = meta.exif.orientation.map_or(raw.orientation, rawler::Orientation::from_u16);
+    develop_sensor(raw, turn, 1)
+}
+
+/// Develop a decoded sensor with the same daylight transform at every scale.
+/// For sampled Bayer output, bin mosaic values before allocating any RGB planes.
+#[cfg(feature = "raw")]
+pub fn develop_sensor(raw: rawler::RawImage, turn: rawler::Orientation, sample: usize) -> Result<Photo, String> {
     // Stop before rawler's own colour steps: white balance must be fixed daylight, never the camera's choice.
     // ponytail: demosaic is rawler's PPG (bilinear on X-Trans). Write a better one if fine detail disappoints.
     let steps = [ProcessingStep::Rescale, ProcessingStep::Demosaic, ProcessingStep::FujiRotate, ProcessingStep::CropActiveArea, ProcessingStep::CropDefault];
-    let pixels = RawDevelop::new_with(&steps).develop_intermediate(&raw).map_err(text)?;
+    let pixels = if sample == 1 {
+        RawDevelop::new_with(&steps).develop_intermediate(&raw).map_err(|e| e.to_string())?
+    } else {
+        Intermediate::ThreeColor(bin_bayer(&raw, sample)?)
+    };
 
     let gain = MID / RAW_MID;
     let (w, h, rgb, light, channels) = match pixels {
@@ -235,7 +275,15 @@ fn load_raw(path: &Path) -> Result<Photo, String> {
             // Fixed daylight balance, relative to green.
             let wb: V3 = std::array::from_fn(|i| day[1] / day[i]);
             let balanced: M3 = std::array::from_fn(|i| std::array::from_fn(|j| cam[i][j] / day[i]));
-            let m = mul(&inv(scene_to_xyz55()), &inv(&balanced));
+            let inverse = inv(&balanced);
+            // Reject invalid camera calibration before using it to produce pixels.
+            let norm = |a: &M3| {
+                a.iter().map(|row| row.iter().map(|v| v.abs()).sum::<f64>()).fold(0.0_f64, f64::max)
+            };
+            if !inverse.iter().flatten().all(|v| v.is_finite()) || norm(&balanced) * norm(&inverse) > 1.0e6 {
+                return Err("unusable colour matrix for this camera".into());
+            }
+            let m = mul(&inv(scene_to_xyz55()), &inverse);
             let shot = raw.wb_coeffs;
             let light = if shot[..3].iter().all(|v| v.is_finite() && *v > 0.0) {
                 let l = apply(&m, std::array::from_fn(|i| wb[i] / shot[i] as f64));
@@ -252,12 +300,49 @@ fn load_raw(path: &Path) -> Result<Photo, String> {
             (p.width, p.height, rgb, light, single(&channels))
         }
     };
-    let turn = meta.exif.orientation.map_or(raw.orientation, rawler::Orientation::from_u16);
     let photo = Photo { clip: gain as f32, channels, light, raw: true, ..Photo::new(w, h, rgb) };
     Ok(photo.oriented(turn.to_flips()))
 }
 
+#[cfg(feature = "raw")]
+fn bin_bayer(raw: &rawler::RawImage, sample: usize) -> Result<rawler::pixarray::RgbF32, String> {
+    let rawler::rawimage::RawPhotometricInterpretation::Cfa(config) = &raw.photometric else {
+        return Err("expected Bayer sensor".into());
+    };
+    let [left, top, right, bottom] = raw.crop_area.or(raw.active_area).map_or([0, 0, raw.width, raw.height], |r| r.as_ltrb());
+    if !sample.is_power_of_two() || sample < 2 || config.cfa.width != 2 || config.cfa.height != 2
+        || right > raw.width || bottom > raw.height || left + 2 > right || top + 2 > bottom {
+        return Err("unsupported sensor sample".into());
+    }
+    let (w, h) = ((right - left).div_ceil(sample), (bottom - top).div_ceil(sample));
+    let black = raw.blacklevel.as_bayer_array();
+    let white = raw.whitelevel.as_bayer_array();
+    let data = raw.pixels_u16();
+    let mut rgb = vec![[0.0; 3]; w * h];
+    rgb.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        // Include a complete Bayer cell even at an odd trailing edge.
+        let y0 = (top + y * sample).min(bottom - 2);
+        for (x, pixel) in row.iter_mut().enumerate() {
+            let x0 = (left + x * sample).min(right - 2);
+            let mut counts = [0u32; 3];
+            for sy in y0..bottom.min(y0 + sample) {
+                for sx in x0..right.min(x0 + sample) {
+                    let i = (sy % 2) * 2 + sx % 2;
+                    let channel = config.cfa.color_at(sy, sx);
+                    pixel[channel] += (data[sy * raw.width + sx] as f32 - black[i]).max(0.0) / (white[i] - black[i]);
+                    counts[channel] += 1;
+                }
+            }
+            for c in 0..3 {
+                pixel[c] /= counts[c] as f32;
+            }
+        }
+    });
+    Ok(rawler::pixarray::RgbF32::new_with(rgb, w, h))
+}
+
 /// White-balance a sensor pixel. A clipped channel is estimated from the others; where all are clipped the result is neutral.
+#[cfg(feature = "raw")]
 fn rebuild_highlights(c: [f32; 3], wb: V3) -> [f32; 3] {
     let v: [f32; 3] = std::array::from_fn(|i| c[i] * wb[i] as f32);
     let clipped = c.map(|x| {

@@ -90,6 +90,8 @@ pub struct Params {
     pub neutral_light: bool,
     pub grain: f64,
     pub halation: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub creative_halation: Option<halo::CreativeHalation>,
     pub interaction: f64,
     /// None: the film's default. Slides ignore it.
     pub print: Option<String>,
@@ -119,6 +121,7 @@ impl Default for Params {
             neutral_light: false,
             grain: 1.0,
             halation: 1.0,
+            creative_halation: None,
             interaction: 1.0,
             print: None,
             grade: 0,
@@ -224,7 +227,8 @@ impl Renderer {
         }
         let b = &self.baked.as_ref().unwrap().1;
 
-        let key = format!("{} {} {px} {:?} {} {} {} {:?}", view.id, film.id, p.filter, p.halation, p.recover, p.neutral_light, view.light);
+        let key = format!("{} {} {px} {:?} {} {} {} {:?} {:?}",
+            view.id, film.id, p.filter, p.halation, p.recover, p.neutral_light, view.light, p.creative_halation);
         if self.exposure.as_ref().is_none_or(|(k, _)| *k != key) {
             (self.exposure, self.dyes) = (None, None);
             self.exposure = Some((key.clone(), expose(film, &b.table, view, p, px, &[])));
@@ -237,16 +241,74 @@ impl Renderer {
             self.dyes = Some((key, develop(film, b, e, view, p, px)));
         }
 
-        let a = &self.dyes.as_ref().unwrap().1;
-        let n = b.film.n;
-        let rgb = (0..view.w * view.h).into_par_iter().map(|i| b.finish.at(std::array::from_fn(|k| if k < n { a[k][i] } else { 0.0 }))).collect();
+        let rgb = finish(b, &self.dyes.as_ref().unwrap().1, view).collect();
         Ok(Frame { w: view.w, h: view.h, rgb })
     }
+}
+
+fn finish<'a>(b: &'a Baked, a: &'a [Vec<f32>], view: View) -> impl IndexedParallelIterator<Item = [f32; 3]> + 'a {
+    let n = b.film.n;
+    (0..view.w * view.h).into_par_iter().map(move |i| b.finish.at(std::array::from_fn(|k| if k < n { a[k][i] } else { 0.0 })))
+}
+
+fn export_buffer<T: Send>(pixels: impl IndexedParallelIterator<Item = T>, name: &str) -> Result<Vec<T>, String> {
+    let mut buf = Vec::new();
+    let len = pixels.len();
+    buf.try_reserve_exact(len).map_err(|err| format!("{name} allocation failed ({len} pixels): {err}"))?;
+    pixels.collect_into_vec(&mut buf);
+    Ok(buf)
+}
+
+/// One-shot statistical export. Consume the source, release interleaved RGB
+/// before the FFTs, and keep no slider caches while building the final frame.
+pub fn render_once(lib: &Library, mut photo: crate::Photo, p: &Params, space: Space) -> Result<Frame, String> {
+    let rgb = std::mem::take(&mut photo.rgb);
+    let v = photo.view(); // Geometry and camera metadata only from this point on.
+    if v.w == 0 || v.h == 0 || rgb.len() != v.w * v.h {
+        return Err("empty picture".into());
+    }
+    let film = lib.films.iter().find(|f| f.id == p.film).ok_or_else(|| format!("unknown film {:?}", p.film))?;
+    let px = v.px_um_per_mm * p.frame_mm;
+    let light = if p.print_light == PrintLight::Camera && !p.neutral_light { v.light } else { [1.0; 3] };
+    let b = bake(lib, film, p, light, space, false)?;
+    let all = export_buffer(incident(&b.table, View { rgb: &rgb, ..v }, p), "incident RGB")?;
+    drop(rgb);
+    let mut e = Vec::with_capacity(film.layers.len());
+    for i in 0..film.layers.len() {
+        e.push(export_buffer(all.par_iter().map(|c| c[i]), "exposure plane")?);
+    }
+    drop(all);
+    for (i, plane) in e.iter_mut().enumerate() {
+        if let Some(optics) = optics(film, i, p, 0.0) {
+            let mut exposed = halo::spread_compact(plane, v.w, v.h, px, &optics)?;
+            creative(film, i, p, v, px, plane, &mut exposed);
+            *plane = exposed;
+        }
+    }
+    let dyes = develop(film, &b, &e, v, p, px);
+    drop(e);
+    let rgb = export_buffer(finish(&b, &dyes, v), "output RGB")?;
+    Ok(Frame { w: v.w, h: v.h, rgb })
 }
 
 /// Develop every crystal of the film and print through the dye clouds. Slow: minutes for a whole frame. The user's grain strength does not apply.
 /// Returns the picture and the number of crystals in it. `progress` gets the finished share.
 pub fn render_crystals(lib: &Library, view: View, p: &Params, space: Space, c: &Crystals, progress: &dyn Fn(f64)) -> Result<(Frame, f64), String> {
+    render_crystals_impl(lib, view, p, space, c, progress, None)
+}
+
+/// Report the fraction of crystal dye work completed, by layer and tile, for small
+/// inspections where there may be only one or two rows of tiles. Calls are serialized.
+pub fn inspect_crystals(
+    lib: &Library, view: View, p: &Params, space: Space, c: &Crystals, progress: &(dyn Fn(f64) + Sync),
+) -> Result<(Frame, f64), String> {
+    render_crystals_impl(lib, view, p, space, c, &|_| {}, Some(progress))
+}
+
+fn render_crystals_impl(
+    lib: &Library, view: View, p: &Params, space: Space, c: &Crystals,
+    progress: &dyn Fn(f64), dye_progress: Option<&(dyn Fn(f64) + Sync)>,
+) -> Result<(Frame, f64), String> {
     if !(0.1..=20.0).contains(&c.cell_um) || !(0.1..=1000.0).contains(&c.pixel_um) {
         return Err("cells must be 0.1 to 20 um, output pixels 0.1 to 1000 um".into());
     }
@@ -268,7 +330,7 @@ pub fn render_crystals(lib: &Library, view: View, p: &Params, space: Space, c: &
         return Err(format!("{nx} x {ny} pixels: choose another output pixel size"));
     }
     let cells = |um: f64| (um / c.cell_um).round() as i64;
-    let rgb = crystals::picture(
+    let rgb = crystals::picture_with_progress(
         &emulsion,
         &Latent { layers: &layers, w: view.w, h: view.h, px },
         (clouds, gain),
@@ -279,6 +341,7 @@ pub fn render_crystals(lib: &Library, view: View, p: &Params, space: Space, c: &
         (cells(view.x0 as f64 * px), cells(view.y0 as f64 * px)),
         p.seed as u64,
         progress,
+        dye_progress,
     );
     Ok((Frame { w: nx, h: ny, rgb }, emulsion.count(nx as f64 * ny as f64 * pixel * pixel)))
 }
@@ -328,12 +391,49 @@ pub(crate) fn bake(lib: &Library, film: &Profile, p: &Params, light: [f32; 3], s
 /// Light on each emulsion layer, spread by scatter and halation (4.2, 4.3). `cloud`: blur in um to leave out, per layer.
 /// `table`: see `Material::exposure_table`.
 pub(crate) fn expose(film: &Profile, table: &[[f32; 3]], v: View, p: &Params, px: f64, cloud: &[f64]) -> Vec<Vec<f32>> {
+    let all: Vec<_> = incident(table, v, p).collect();
+    (0..film.layers.len())
+        .map(|i| {
+            let e: Vec<f32> = all.par_iter().map(|c| c[i]).collect();
+            let Some(o) = optics(film, i, p, cloud.get(i).copied().unwrap_or(0.0)) else { return e };
+            let mut exposed = halo::spread(&e, v.w, v.h, px, &o);
+            creative(film, i, p, v, px, &e, &mut exposed);
+            exposed
+        })
+        .collect()
+}
+
+// Normalize the stock's layer response, retaining its hue (including blue
+// glow and monochrome) while giving weakly reflecting stocks useful headroom.
+fn creative(film: &Profile, i: usize, p: &Params, v: View, px: f64, incident: &[f32], exposed: &mut [f32]) {
+    if let Some(effect) = p.creative_halation {
+        let peak = film.layers.iter().map(|l| l.halation).fold(0.0, f64::max);
+        if peak > 0.0 {
+            let tint = (film.layers[i].halation / peak).max(0.0).powf(0.85);
+            effect.apply(incident, exposed, v.w, v.h, px, tint as f32);
+        }
+    }
+}
+
+fn optics<'a>(film: &'a Profile, i: usize, p: &Params, cloud_um: f64) -> Option<halo::Optics<'a>> {
+    let l = &film.layers[i];
+    Some(halo::Optics {
+        base: film.base.as_ref()?,
+        density: l.back_density,
+        halation: Some(l.halation * p.halation),
+        cycles: &film.mtf_cycles,
+        mtf: &l.mtf,
+        cloud_um,
+    })
+}
+
+fn incident<'a>(table: &'a [[f32; 3]], v: View<'a>, p: &Params) -> impl IndexedParallelIterator<Item = [f32; 3]> + 'a {
     let boost = (2f32).powf(p.recover as f32) - 1.0;
     let light = if p.neutral_light { v.light } else { [1.0; 3] };
-    let all: Vec<[f32; 3]> = v
+    v
         .rgb
         .par_iter()
-        .map(|c| {
+        .map(move |c| {
             // How full the fullest camera channel was. A red lamp clips long before its scene colour looks bright.
             let fill = v.channels.iter().map(|m| m[0] * c[0] + m[1] * c[1] + m[2] * c[2]).fold(0.0, f32::max);
             let c: [f32; 3] = std::array::from_fn(|k| c[k].max(0.0) / light[k]);
@@ -341,23 +441,6 @@ pub(crate) fn expose(film: &Profile, table: &[[f32; 3]], v: View, p: &Params, px
             let g = 1.0 + boost * (t * t * (3.0 - 2.0 * t)).powi(2);
             upsample::lookup(table, c.map(|x| x * g))
         })
-        .collect();
-    (0..film.layers.len())
-        .map(|i| {
-            let l = &film.layers[i];
-            let e: Vec<f32> = all.par_iter().map(|c| c[i]).collect();
-            let Some(base) = &film.base else { return e };
-            let optics = halo::Optics {
-                base,
-                density: l.back_density,
-                halation: Some(l.halation * p.halation),
-                cycles: &film.mtf_cycles,
-                mtf: &l.mtf,
-                cloud_um: cloud.get(i).copied().unwrap_or(0.0),
-            };
-            halo::spread(&e, v.w, v.h, px, &optics)
-        })
-        .collect()
 }
 
 /// Layer interaction (4.4): the log exposure at which each layer effectively develops.

@@ -392,10 +392,31 @@ pub fn picture(
     seed: u64,
     progress: &dyn Fn(f64),
 ) -> Vec<[f32; 3]> {
+    picture_with_progress(e, latent, (clouds, gain), finish, size, step, first, frame, seed, progress, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn picture_with_progress(
+    e: &Emulsion,
+    latent: &Latent,
+    (clouds, gain): (&Clouds, [f32; 3]),
+    finish: &Finish,
+    size: (usize, usize),
+    step: usize,
+    first: (i64, i64),
+    frame: (i64, i64),
+    seed: u64,
+    progress: &dyn Fn(f64),
+    dye_progress: Option<&(dyn Fn(f64) + Sync)>,
+) -> Vec<[f32; 3]> {
     let (w, h) = size;
     let block = (512 / step).max(1);
     let margin = (7.0 / e.cell).ceil() as usize;
     let mut rgb = vec![[0f32; 3]; w * h];
+    let completed = std::sync::Mutex::new(0usize);
+    if let Some(report) = dye_progress {
+        report(0.0);
+    }
     for (r, out) in rgb.chunks_mut(block * w).enumerate() {
         let tall = out.len() / w;
         let tiles: Vec<Vec<[f32; 3]>> = (0..w.div_ceil(block))
@@ -405,7 +426,16 @@ pub fn picture(
                 let (cw, ch) = (wide * step + 2 * margin, tall * step + 2 * margin);
                 let corner = (first.0 + (t * block * step) as i64 - margin as i64, first.1 + (r * block * step) as i64 - margin as i64);
                 let on_film = (corner.0 + frame.0, corner.1 + frame.1);
-                let dyes: Vec<Vec<f32>> = (0..e.m.n).map(|i| e.dye(i, &latent.cells(i, corner, cw, ch, e.cell), cw, on_film, seed)).collect();
+                let dyes: Vec<Vec<f32>> = (0..e.m.n).map(|i| {
+                    let dye = e.dye(i, &latent.cells(i, corner, cw, ch, e.cell), cw, on_film, seed);
+                    if let Some(report) = dye_progress {
+                        // Count useful area only, excluding the overlapping diffusion margins.
+                        let mut done = completed.lock().unwrap();
+                        *done += wide * tall;
+                        report(*done as f64 / (w * h * e.m.n) as f64);
+                    }
+                    dye
+                }).collect();
                 let mut sum = vec![[0f32; 3]; wide * tall];
                 for y in 0..tall * step {
                     for x in 0..wide * step {
