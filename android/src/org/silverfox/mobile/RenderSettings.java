@@ -38,7 +38,7 @@ final class RenderSettings {
     RenderSettings(String filmId, int development, double ev, double grain,
                    String printId, int grade, int seed, double halation, WireModels.CreativeHalation creative,
                    WireModels.BlackMist blackMist) {
-        this.blackMist = blackMist;
+        this.blackMist = blackMist != null ? blackMist : WireModels.BlackMist.OFF;
         this.creative = creative;
         this.halation = clamp(halation, 0, 5, 1);
         this.filmId = (filmId == null || filmId.isEmpty()) ? WireModels.DEFAULT_FILM_ID : filmId;

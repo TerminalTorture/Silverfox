@@ -8,7 +8,7 @@ use crate::{
     },
 };
 use silverfox_core::{
-    Crystals, Params, Renderer,
+    BlackMist, Crystals, Params, Renderer,
     bake::Space,
     export,
     profile::Polarity,
@@ -32,6 +32,17 @@ const CRYSTAL_CELL_UM: f64 = 1.0;
 const CRYSTAL_PIXEL_UM: f64 = 4.0;
 const JPEG_QUALITY: u8 = 95;
 const MAX_RAYON_THREADS: usize = 2;
+
+/// Android/mobile Diffusion Filter strengths (2x desktop's 0.12 / 0.36 / 0.72)
+/// so each enabled level is visibly stronger while leaving desktop output unchanged.
+pub const fn mobile_diffusion_strength(level: BlackMist) -> f32 {
+    match level {
+        BlackMist::Off => 0.0,
+        BlackMist::Subtle => 0.24,
+        BlackMist::Medium => 0.72,
+        BlackMist::Strong => 1.44,
+    }
+}
 
 static RENDER_GATE: Mutex<()> = Mutex::new(());
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -144,6 +155,8 @@ pub fn render_impl(
             let working_h = loaded.working.h;
             let view = loaded.working.view();
 
+            let black_mist_strength = (req.black_mist != BlackMist::Off)
+                .then(|| mobile_diffusion_strength(req.black_mist));
             let params = Params {
                 film: film.id.clone(),
                 development: req.development,
@@ -152,6 +165,7 @@ pub fn render_impl(
                 frame_mm: FRAME_MM,
                 grain: req.grain,
                 black_mist: req.black_mist,
+                black_mist_strength,
                 halation: if req.mode == RenderMode::Crystal { 1.0 } else { req.halation },
                 creative_halation: req.creative_halation,
                 print: effective_print.clone(),

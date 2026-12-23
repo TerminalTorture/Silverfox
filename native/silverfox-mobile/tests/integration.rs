@@ -1110,11 +1110,205 @@ fn mist_and_extended_grain_reach_preview_and_export() {
             film: req["film"].as_str().unwrap().into(),
             recover: 1.0, grain: 6.5, seed: u32::MAX,
             black_mist: silverfox_core::BlackMist::Medium,
+            black_mist_strength: Some(silverfox_mobile::mobile_diffusion_strength(
+                silverfox_core::BlackMist::Medium,
+            )),
             ..Params::default()
         };
         let reference = Renderer::new().render(&lib, photo.view(), &p, Space::Srgb).unwrap();
-        assert!(fs::read(&output).unwrap() == export::jpeg(&reference, Space::Srgb, 95).unwrap());
+        let actual = fs::read(&output).unwrap();
+        assert!(actual == export::jpeg(&reference, Space::Srgb, 95).unwrap());
+
+        let desktop = Params { black_mist_strength: None, ..p };
+        let desktop_ref = Renderer::new().render(&lib, photo.view(), &desktop, Space::Srgb).unwrap();
+        assert!(actual != export::jpeg(&desktop_ref, Space::Srgb, 95).unwrap());
     }
     req["blackMist"] = json!("invalid");
     assert_error_code(render(&profiles, &input, &output, &req.to_string()), "BAD_REQUEST");
+}
+
+#[test]
+fn mobile_diffusion_filter_strengths_ordering_tint_and_off_equivalence() {
+    use silverfox_core::BlackMist;
+    use silverfox_mobile::mobile_diffusion_strength;
+
+    // Pin old (desktop) and new (mobile) strengths.
+    assert_eq!(BlackMist::Off.strength(), 0.0);
+    assert_eq!(BlackMist::Subtle.strength(), 0.12);
+    assert_eq!(BlackMist::Medium.strength(), 0.36);
+    assert_eq!(BlackMist::Strong.strength(), 0.72);
+
+    assert_eq!(mobile_diffusion_strength(BlackMist::Off), 0.0);
+    assert_eq!(mobile_diffusion_strength(BlackMist::Subtle), 0.24);
+    assert_eq!(mobile_diffusion_strength(BlackMist::Medium), 0.72);
+    assert_eq!(mobile_diffusion_strength(BlackMist::Strong), 1.44);
+    for level in [BlackMist::Subtle, BlackMist::Medium, BlackMist::Strong] {
+        assert!(mobile_diffusion_strength(level) > level.strength());
+    }
+    assert!(
+        mobile_diffusion_strength(BlackMist::Off) < mobile_diffusion_strength(BlackMist::Subtle)
+            && mobile_diffusion_strength(BlackMist::Subtle) < mobile_diffusion_strength(BlackMist::Medium)
+            && mobile_diffusion_strength(BlackMist::Medium) < mobile_diffusion_strength(BlackMist::Strong)
+    );
+
+    let tmp = TempDir::new().unwrap();
+    let profiles = real_profiles_dir();
+    let lib = Library::load(&profiles);
+
+    let band_mean = |jpeg: &[u8], far: bool| -> [f64; 3] {
+        let img = image::load_from_memory_with_format(jpeg, ImageFormat::Jpeg)
+            .expect("decode rendered jpeg")
+            .into_rgb8();
+        let (w, h) = (img.width() as usize, img.height() as usize);
+        let (x0, x1) = if far {
+            (w * 7 / 8, w - 4)
+        } else {
+            (w / 2 + (w / 120).max(4), w / 2 + (w / 50).max(12))
+        };
+        let (y0, y1) = (h / 4, 3 * h / 4);
+        let mut sum = [0.0; 3];
+        let mut count = 0usize;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let p = img.get_pixel(x as u32, y as u32).0;
+                for k in 0..3 {
+                    sum[k] += f64::from(p[k]);
+                }
+                count += 1;
+            }
+        }
+        sum.map(|v| v / count as f64)
+    };
+    let luma = |rgb: [f64; 3]| 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+
+    // Neutral bright-to-dark edge (> 1024 px wide so preview downscales and export runs full-res).
+    let neutral_in = tmp.path().join("neutral.png");
+    let output = tmp.path().join("out.jpg");
+    let neutral_img = RgbImage::from_fn(1120, 160, |x, _| {
+        if x < 560 { Rgb([255, 255, 255]) } else { Rgb([16, 16, 16]) }
+    });
+    fs::write(&neutral_in, encode_png_rgb(&neutral_img)).unwrap();
+
+    for full in [false, true] {
+        let mut legacy_req = json!({
+            "v": 1, "mode": "statistical", "film": "kodak_portra_400",
+            "development": 0, "ev": 0.0, "grain": 0.0, "halation": 0.0,
+            "print": null, "grade": 0, "seed": 19, "fullResolution": full
+        });
+        render(&profiles, &neutral_in, &output, &legacy_req.to_string()).unwrap();
+        let legacy_bytes = fs::read(&output).unwrap();
+
+        legacy_req["blackMist"] = json!("off");
+        render(&profiles, &neutral_in, &output, &legacy_req.to_string()).unwrap();
+        let off_bytes = fs::read(&output).unwrap();
+        assert_eq!(off_bytes, legacy_bytes, "explicit off must match legacy omission (full={full})");
+
+        let mut photo = Photo::load(&neutral_in).unwrap();
+        if !full { photo = photo.resized(1024); }
+        let base_params = Params {
+            film: "kodak_portra_400".into(),
+            recover: 1.0,
+            grain: 0.0,
+            halation: 0.0,
+            seed: 19,
+            ..Params::default()
+        };
+        let core_off = Renderer::new().render(&lib, photo.view(), &base_params, Space::Srgb).unwrap();
+        assert_eq!(off_bytes, export::jpeg(&core_off, Space::Srgb, 95).unwrap());
+
+        let off_far = luma(band_mean(&off_bytes, true));
+        let mut prev_luma = luma(band_mean(&off_bytes, false));
+        for (wire, level) in [
+            ("subtle", BlackMist::Subtle),
+            ("medium", BlackMist::Medium),
+            ("strong", BlackMist::Strong),
+        ] {
+            legacy_req["blackMist"] = json!(wire);
+            render(&profiles, &neutral_in, &output, &legacy_req.to_string()).unwrap();
+            let mobile_bytes = fs::read(&output).unwrap();
+
+            let mobile_params = Params {
+                black_mist: level,
+                black_mist_strength: Some(mobile_diffusion_strength(level)),
+                ..base_params.clone()
+            };
+            let mobile_ref = Renderer::new().render(&lib, photo.view(), &mobile_params, Space::Srgb).unwrap();
+            assert_eq!(mobile_bytes, export::jpeg(&mobile_ref, Space::Srgb, 95).unwrap());
+
+            let desktop_params = Params {
+                black_mist: level,
+                black_mist_strength: None,
+                ..base_params.clone()
+            };
+            let desktop_ref = Renderer::new().render(&lib, photo.view(), &desktop_params, Space::Srgb).unwrap();
+            let desktop_bytes = export::jpeg(&desktop_ref, Space::Srgb, 95).unwrap();
+
+            let mobile_luma = luma(band_mean(&mobile_bytes, false));
+            let desktop_luma = luma(band_mean(&desktop_bytes, false));
+            let mobile_far = luma(band_mean(&mobile_bytes, true));
+
+            assert!(
+                mobile_luma > desktop_luma + 1.0,
+                "mobile {wire} (full={full}) glow {mobile_luma:.2} must exceed desktop {desktop_luma:.2}"
+            );
+            assert!(
+                mobile_luma > prev_luma + 1.0,
+                "mobile {wire} (full={full}) glow {mobile_luma:.2} must exceed previous {prev_luma:.2}"
+            );
+            assert!(
+                (mobile_far - off_far).abs() < 2.0,
+                "mobile {wire} (full={full}) must not lift far background: {mobile_far:.2} vs {off_far:.2}"
+            );
+            prev_luma = mobile_luma;
+        }
+    }
+
+    // Coloured bright source keeps its tint (red source casts predominantly red glow).
+    let red_in = tmp.path().join("red.png");
+    let red_img = RgbImage::from_fn(512, 128, |x, _| {
+        if x < 256 { Rgb([255, 24, 24]) } else { Rgb([16, 16, 16]) }
+    });
+    fs::write(&red_in, encode_png_rgb(&red_img)).unwrap();
+    let mut red_req = json!({
+        "v": 1, "mode": "statistical", "film": "kodak_portra_400",
+        "development": 0, "ev": 0.0, "grain": 0.0, "halation": 0.0,
+        "print": null, "grade": 0, "seed": 19, "blackMist": "off"
+    });
+    render(&profiles, &red_in, &output, &red_req.to_string()).unwrap();
+    let red_off = band_mean(&fs::read(&output).unwrap(), false);
+    red_req["blackMist"] = json!("strong");
+    render(&profiles, &red_in, &output, &red_req.to_string()).unwrap();
+    let red_strong = band_mean(&fs::read(&output).unwrap(), false);
+    let dr = red_strong[0] - red_off[0];
+    let dg = red_strong[1] - red_off[1];
+    let db = red_strong[2] - red_off[2];
+    assert!(
+        dr > 15.0 && dr > dg.abs() * 2.0 && dr > db.abs() * 2.0,
+        "red glow must preserve source tint: dr={dr:.2}, dg={dg:.2}, db={db:.2}"
+    );
+
+    // Halation independence: halation and diffusion combine independently, and Off matches legacy.
+    let mut halo_legacy = json!({
+        "v": 1, "mode": "statistical", "film": "kodak_portra_400",
+        "development": 0, "ev": 0.0, "grain": 0.0, "halation": 2.0,
+        "print": null, "grade": 0, "seed": 19
+    });
+    render(&profiles, &neutral_in, &output, &halo_legacy.to_string()).unwrap();
+    let halo_legacy_bytes = fs::read(&output).unwrap();
+    halo_legacy["blackMist"] = json!("off");
+    render(&profiles, &neutral_in, &output, &halo_legacy.to_string()).unwrap();
+    assert_eq!(fs::read(&output).unwrap(), halo_legacy_bytes);
+    halo_legacy["blackMist"] = json!("strong");
+    render(&profiles, &neutral_in, &output, &halo_legacy.to_string()).unwrap();
+    let halo_strong_bytes = fs::read(&output).unwrap();
+    assert_ne!(halo_strong_bytes, halo_legacy_bytes);
+    halo_legacy["halation"] = json!(0.0);
+    render(&profiles, &neutral_in, &output, &halo_legacy.to_string()).unwrap();
+    assert_ne!(halo_strong_bytes, fs::read(&output).unwrap());
+
+    // Invalid legacy key values are rejected cleanly.
+    for bad in [json!(null), json!(123), json!("extreme")] {
+        halo_legacy["blackMist"] = bad;
+        assert_error_code(render(&profiles, &neutral_in, &output, &halo_legacy.to_string()), "BAD_REQUEST");
+    }
 }

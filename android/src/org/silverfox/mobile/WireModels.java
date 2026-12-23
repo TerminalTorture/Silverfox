@@ -402,6 +402,7 @@ public final class WireModels {
         }
     }
 
+    /** Pre-film Diffusion Filter levels (legacy internal identifier {@code blackMist} retained for JNI v1 and saved state). */
     enum BlackMist {
         OFF("Off"), SUBTLE("Subtle"), MEDIUM("Medium"), STRONG("Strong");
 
@@ -457,7 +458,7 @@ public final class WireModels {
         RenderRequest(String mode, String film, int development, double ev, double grain,
                       String printId, int grade, int seed, double halation, CreativeHalation creative,
                       BlackMist blackMist) {
-            this.blackMist = blackMist;
+            this.blackMist = blackMist != null ? blackMist : BlackMist.OFF;
             this.creative = MODE_CRYSTAL.equals(mode) ? null : creative;
             this.halation = clampFinite(halation, 0, 5, 1);
             if (!MODE_STATISTICAL.equals(mode) && !MODE_CRYSTAL.equals(mode)) {

@@ -7,6 +7,7 @@ mod profiles;
 mod sensor;
 pub mod protocol;
 
+pub use engine::mobile_diffusion_strength;
 pub use jni_bridge::{
     Java_org_silverfox_mobile_Native_catalog, Java_org_silverfox_mobile_Native_render,
     Java_org_silverfox_mobile_Native_renderWithProgress,

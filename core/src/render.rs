@@ -86,7 +86,7 @@ pub enum BlackMist {
 impl BlackMist {
     pub const ALL: [Self; 4] = [Self::Off, Self::Subtle, Self::Medium, Self::Strong];
 
-    fn strength(self) -> f32 {
+    pub const fn strength(self) -> f32 {
         match self {
             Self::Off => 0.0,
             Self::Subtle => 0.12,
@@ -111,6 +111,10 @@ pub struct Params {
     pub frame_mm: f64,
     pub filter: Filter,
     pub black_mist: BlackMist,
+    /// Optional strength override for pre-film lens diffusion (used by mobile builds).
+    /// When `None`, `black_mist.strength()` is used; ignored when `black_mist` is `Off`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub black_mist_strength: Option<f32>,
     /// Neutralise the scene light before it reaches the film.
     pub neutral_light: bool,
     pub grain: f64,
@@ -144,6 +148,7 @@ impl Default for Params {
             frame_mm: 36.0,
             filter: Filter::None,
             black_mist: BlackMist::Off,
+            black_mist_strength: None,
             neutral_light: false,
             grain: 1.0,
             halation: 1.0,
@@ -159,6 +164,19 @@ impl Default for Params {
             glare: 0.005,
             black: 0.0,
             seed: 1,
+        }
+    }
+}
+
+impl Params {
+    /// Effective pre-film lens diffusion strength, always `0.0` when `black_mist` is `Off`.
+    pub fn effective_black_mist_strength(&self) -> f32 {
+        match self.black_mist {
+            BlackMist::Off => 0.0,
+            level => self
+                .black_mist_strength
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or_else(|| level.strength()),
         }
     }
 }
@@ -253,8 +271,8 @@ impl Renderer {
         }
         let b = &self.baked.as_ref().unwrap().1;
 
-        let key = format!("{} {} {px} {:?} {} {} {} {:?} {:?} {:?}",
-            view.id, film.id, p.filter, p.halation, p.recover, p.neutral_light, view.light, p.creative_halation, p.black_mist);
+        let key = format!("{} {} {px} {:?} {} {} {} {:?} {:?} {:?} {}",
+            view.id, film.id, p.filter, p.halation, p.recover, p.neutral_light, view.light, p.creative_halation, p.black_mist, p.effective_black_mist_strength().to_bits());
         if self.exposure.as_ref().is_none_or(|(k, _)| *k != key) {
             (self.exposure, self.dyes) = (None, None);
             self.exposure = Some((key.clone(), expose(film, &b.table, view, p, px, &[])));
@@ -456,7 +474,7 @@ fn optics<'a>(film: &'a Profile, i: usize, p: &Params, cloud_um: f64) -> Option<
 fn incident<'a>(table: &'a [[f32; 3]], v: View<'a>, p: &Params) -> impl IndexedParallelIterator<Item = [f32; 3]> + 'a {
     let boost = (2f32).powf(p.recover as f32) - 1.0;
     let light = if p.neutral_light { v.light } else { [1.0; 3] };
-    let strength = p.black_mist.strength();
+    let strength = p.effective_black_mist_strength();
     // Scatter only bright scene light. Scale all channels by the same soft knee
     // so coloured reflections keep their hue. Radius follows the uncropped frame.
     let highlights = |rgb: [f32; 3]| {
@@ -484,7 +502,8 @@ fn incident<'a>(table: &'a [[f32; 3]], v: View<'a>, p: &Params) -> impl IndexedP
             let here = highlights(v.rgb[i]);
             for k in 0..3 {
                 let delta = glow[k].at(i % v.w, i / v.w) - here[k];
-                scene[k] += strength * delta / (light[k] * (1.0 + delta.abs()));
+                let gain = if delta < 0.0 { strength.min(1.0) } else { strength };
+                scene[k] += gain * delta / (light[k] * (1.0 + delta.abs()));
             }
         }
         upsample::lookup(table, scene)

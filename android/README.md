@@ -15,11 +15,11 @@ Offline-only Android application for Silverfox built directly with the Android S
 
 **Choose photo → pick a film → Save → choose a size.** The app starts a preview 320 ms after import or the last edit. Release a slider to apply its value. Hold the preview to see the original. Export develops the staged original at the chosen size. The app confirms the save when the destination stream closes successfully.
 
-### Grain and Black Mist
+### Grain and Diffusion Filter
 
 **Grain** runs from **0% · Off** to **1000%**. Tap the percentage to return to **100% · As Shot on Film**. This uses the selected film’s grain profile. Higher values exaggerate the effect. Saved multipliers and the internal seed are retained. Preview and export sample different pixel grids, so individual specks can move.
 
-**Black Mist** is optional lens diffusion. Try **Subtle**, **Medium** or **Strong** for glow around bright lights. **Off** is the default. It works on scene light before the film layers, independently of halation. The optional v1 request field `blackMist` accepts `off`, `subtle`, `medium` or `strong`. The wire value for `grain` is a multiplier from 0 through 10.
+**Diffusion Filter** is optional pre-film lens diffusion. Try **Subtle**, **Medium** or **Strong** for glow around bright lights. **Off** is the default. It works on scene light before the film layers, independently of halation, using mobile-tuned strengths (`0.24` / `0.72` / `1.44`, compared to desktop's `0.12` / `0.36` / `0.72`) across both live preview and full export while keeping **Off** bit-identical to legacy output. For compatibility with saved Android activity state and JNI wire protocol v1, the legacy internal identifier `blackMist` is retained in both the optional v1 request field (`off`, `subtle`, `medium` or `strong`, omitted when `off`) and saved instance state. The wire value for `grain` is a multiplier from 0 through 10.
 
 ### Choosing and saving photos
 
@@ -133,7 +133,7 @@ java -Xmx256m -Xcheck:jni -Djava.awt.headless=true -Djava.library.path="$CARGO_T
 
 For each pinned source the harness checks the staged file, reads back the 1024 × 683 sensor and Develop previews and the saved 6000 × 4000 JPEG, then repeats after zeroing both embedded JPEGs on the private copy. All three outputs must be byte-identical to their respective first renders. It also checks rejection of altered layout fields and a truncated strip.
 
-On a device, verify RAW selection and the All files fallback, halation slider updates and hold comparison across rotation, rotated and mirrored large JPEG/PNG sampling, maximum and smaller choices before and after a failed save, peak memory, the system picker, a stalled provider, restoration of the selected theme after rotation, press/release, pinch and pan inside the scroll view, TalkBack focus on the Grain reset and Black Mist levels, and a mixed batch saved after cancelling the first destination.
+On a device, verify RAW selection and the All files fallback, halation slider updates and hold comparison across rotation, rotated and mirrored large JPEG/PNG sampling, maximum and smaller choices before and after a failed save, peak memory, the system picker, a stalled provider, restoration of the selected theme after rotation, press/release, pinch and pan inside the scroll view, TalkBack focus on the Grain reset and Diffusion Filter levels, and a mixed batch saved after cancelling the first destination.
 
 ## Host Swing Fallback
 

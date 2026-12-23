@@ -43,6 +43,7 @@ public final class WorkflowSmoke {
             testCacheSweep(dir);
             testProgressiveJpeg(dir);
             testGenerations(dir);
+            testDiffusionPreviewAndExport(dir, args[0]);
             testExports(dir, args[0]);
             testBatch(dir, args[0], photo);
             System.out.println("WorkflowSmoke passed: samples, JPEG, gestures, streams, cancellation, photo cache, save close, English UI, full and smaller exports, batch, ZIP retry");
@@ -107,6 +108,11 @@ public final class WorkflowSmoke {
         check("0% · Off".equals(Strings.grainPercent(0))
                 && "100% · As Shot on Film".equals(Strings.grainPercent(WireModels.DEFAULT_GRAIN))
                 && "1000%".equals(Strings.grainPercent(WireModels.MAX_GRAIN)), "grain scale and reset");
+        check("Diffusion Filter".equals(w.diffusionFilterLabel), "diffusion filter label");
+        for (WireModels.BlackMist level : WireModels.BlackMist.values()) {
+            check(("Diffusion Filter " + level.label).equals(w.diffusionFilterOption(level.label)),
+                    "diffusion filter accessibility " + level);
+        }
         String help = w.workflow(false, w.saveAction(false));
         check(help.contains(w.openPhoto + " → pick a film → " + w.saveAction(false))
                 && help.contains("Android") && help.contains("preview updates automatically"), "photo steps");
@@ -322,16 +328,28 @@ public final class WorkflowSmoke {
         PhotoWorkflow photo = new PhotoWorkflow();
         photo.reset(1);
         RenderSettings chosen = new RenderSettings("kodak_portra_400", 0, 1.5, .7, null, 0, 19);
+        check(RenderSettings.defaults().blackMist == WireModels.BlackMist.OFF, "default diffusion off");
         RenderSettings mist = chosen.withBlackMist(WireModels.BlackMist.MEDIUM);
         check(!chosen.equals(mist) && !chosen.toWireRequest().toJson().contains("blackMist"), "legacy Off");
         check(mist.withHalation(2).stockComparison().equals(mist), "stock comparison keeps the lens");
         for (boolean full : new boolean[]{false, true}) {
-            String request = mist.toWireRequest().toJson(full);
-            check(request.contains("\"blackMist\":\"medium\""), "mist on preview and export");
+            check(!chosen.toWireRequest().toJson(full).contains("blackMist"), "legacy Off on preview and export");
+            for (WireModels.BlackMist level : new WireModels.BlackMist[]{
+                    WireModels.BlackMist.SUBTLE, WireModels.BlackMist.MEDIUM, WireModels.BlackMist.STRONG}) {
+                String expected = "\"blackMist\":\"" + level.name().toLowerCase(java.util.Locale.ROOT) + "\"";
+                check(chosen.withBlackMist(level).toWireRequest().toJson(full).contains(expected),
+                        "diffusion on preview and export " + level + " full=" + full);
+            }
         }
         RenderSettings strong = new RenderSettings(chosen.filmId, 0, 0, 10, null, 0, -1);
         check(strong.grain == 10 && strong.seed == -1, "extended grain and signed seed");
-        check(WireModels.BlackMist.restore(null) == WireModels.BlackMist.OFF, "older settings");
+        check(WireModels.BlackMist.restore(null) == WireModels.BlackMist.OFF
+                && WireModels.BlackMist.restore("OFF") == WireModels.BlackMist.OFF
+                && WireModels.BlackMist.restore("SUBTLE") == WireModels.BlackMist.SUBTLE
+                && WireModels.BlackMist.restore("MEDIUM") == WireModels.BlackMist.MEDIUM
+                && WireModels.BlackMist.restore("STRONG") == WireModels.BlackMist.STRONG
+                && WireModels.BlackMist.restore("UNKNOWN") == WireModels.BlackMist.OFF,
+                "saved diffusion state compatibility");
         photo.edit(chosen);
         check(!photo.running && photo.request == null, "edits invalidate the request before the controller schedules a preview");
         long id = photo.start(false);
@@ -344,6 +362,14 @@ public final class WorkflowSmoke {
         check(!photo.completePhoto(id, ready) && photo.previewReady(), "late full render rejected");
         photo.edit(new RenderSettings(chosen.filmId, 0, 1.5, .9, null, 0, 19));
         check(!photo.previewReady(), "grain strength invalidates preview");
+        photo.edit(mist);
+        long mistId = photo.start(false);
+        check(photo.record(mistId, 0, preview), "diffusion preview delivered");
+        photo.finish(mistId, false);
+        check(photo.previewReady(), "diffusion preview ready");
+        photo.edit(mist.withBlackMist(WireModels.BlackMist.STRONG));
+        check(!photo.previewReady() && !photo.completePhoto(mistId, ready) && photo.generation != mistId,
+                "diffusion edit invalidates stale preview/export");
         long develop = photo.start(false);
         RenderSettings next = chosen.newSample();
         check(next.equals(new RenderSettings(chosen.filmId, 0, 1.5, .7, null, 0, 20)),
@@ -357,6 +383,58 @@ public final class WorkflowSmoke {
         long newer = photo.start(false);
         photo.reset(1);
         check(!photo.record(newer, 0, ready) && !photo.exportable(newer), "failed replacement import");
+    }
+
+    private static void testDiffusionPreviewAndExport(Path dir, String profiles) throws Exception {
+        BufferedImage edge = new BufferedImage(256, 96, BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < 96; y++) {
+            for (int x = 0; x < 256; x++) {
+                edge.setRGB(x, y, x < 128 ? 0xFFFFFF : 0x101010);
+            }
+        }
+        File source = dir.resolve("diffusion-edge.png").toFile();
+        ImageIO.write(edge, "png", source);
+        PhotoPlan plan = new PhotoPlan(Native.inspectInput(source.getPath()));
+        RenderSettings base = new RenderSettings("kodak_portra_400", 0, 0, 0, null, 0, 19, 0.0, null,
+                WireModels.BlackMist.OFF);
+
+        // Explicit legacy JSON without blackMist must match OFF byte-for-byte.
+        File legacyOut = dir.resolve("diffusion-legacy.jpg").toFile();
+        String legacyJson = base.toWireRequest().toJson(false);
+        check(!legacyJson.contains("blackMist"), "OFF omits legacy key");
+        WireModels.RenderResult.parseResponse(Native.render(profiles, source.getPath(), legacyOut.getPath(), legacyJson));
+        byte[] legacyBytes = Files.readAllBytes(legacyOut.toPath());
+
+        double prevGlow = -1.0;
+        for (WireModels.BlackMist level : WireModels.BlackMist.values()) {
+            RenderSettings s = base.withBlackMist(level);
+            File previewOut = dir.resolve("diffusion-preview-" + level.name() + ".jpg").toFile();
+            File exportOut = dir.resolve("diffusion-export-" + level.name() + ".jpg").toFile();
+            PhotoRender.render(profiles, source, previewOut, s, plan, false, plan.previewSample(),
+                    WorkflowSmoke::subsample, null);
+            PhotoRender.render(profiles, source, exportOut, s, plan, true, plan.exportSample(false),
+                    WorkflowSmoke::subsample, null);
+            byte[] previewBytes = Files.readAllBytes(previewOut.toPath());
+            byte[] exportBytes = Files.readAllBytes(exportOut.toPath());
+            check(Arrays.equals(previewBytes, exportBytes),
+                    "preview and export must match for Diffusion Filter " + level);
+            if (level == WireModels.BlackMist.OFF) {
+                check(Arrays.equals(previewBytes, legacyBytes), "OFF must match legacy render");
+            }
+            BufferedImage rendered = ImageIO.read(previewOut);
+            double sum = 0.0;
+            int count = 0;
+            for (int y = 24; y < 72; y++) {
+                for (int x = 130; x < 136; x++) {
+                    sum += (rendered.getRGB(x, y) >> 8) & 0xFF;
+                    count++;
+                }
+            }
+            double glow = sum / count;
+            check(glow > prevGlow + (level == WireModels.BlackMist.OFF ? 0.0 : 1.0),
+                    "Diffusion Filter glow must increase at " + level + ": " + glow + " vs " + prevGlow);
+            prevGlow = glow;
+        }
     }
 
     // Exercise the production render and cache path. Only the Android-specific

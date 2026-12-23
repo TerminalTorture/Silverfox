@@ -62,6 +62,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
     private static final String STATE_HALATION = "halation";
     private static final String STATE_STRENGTH = "creative_strength";
     private static final String STATE_SPREAD = "creative_spread";
+    // Legacy internal state key retained for saved Android instance-state compatibility.
     private static final String STATE_MIST = "blackMist";
     private static final String STATE_GRAIN = "grain";
     private static final String STATE_PRINT = "print";
@@ -954,7 +955,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
         filmCard.addView(grainHelpView);
 
         mistLabel = makeControlLabel();
-        mistLabel.setText("Black Mist");
+        mistLabel.setText(str().diffusionFilterLabel);
         filmCard.addView(mistLabel);
         addTopMargin(mistLabel, 12);
         mistLevels = new LinearLayout(this);
@@ -964,7 +965,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
             button.setText(level.label);
             button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
             button.setPadding(0, 0, 0, 0);
-            button.setContentDescription("Black Mist " + level.label);
+            button.setContentDescription(str().diffusionFilterOption(level.label));
             button.setOnClickListener(v -> controller.updateSettings(controller.snapshot().settings.withBlackMist(level)));
             mistLevels.addView(button);
         }
@@ -1272,6 +1273,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
         grainHelpView.setText(w.grainHelp);
         grainHelpView.setTextColor(p.sub);
 
+        mistLabel.setText(w.diffusionFilterLabel);
         mistLabel.setTextColor(p.ink);
 
         printCard.setBackground(UiStyle.panel(this, p.lift, p.line, 12));

@@ -871,3 +871,129 @@ fn black_mist_is_local_and_matches_export() {
         assert!(renderer.render(&library, photo.view(), &p, Space::Srgb).unwrap().rgb == stock.rgb);
     }
 }
+
+#[test]
+fn black_mist_strength_override_preserves_desktop_default_tint_and_off_equivalence() {
+    use silverfox_core::BlackMist;
+
+    // Pin desktop default strengths (unchanged).
+    assert_eq!(BlackMist::Off.strength(), 0.0);
+    assert_eq!(BlackMist::Subtle.strength(), 0.12);
+    assert_eq!(BlackMist::Medium.strength(), 0.36);
+    assert_eq!(BlackMist::Strong.strength(), 0.72);
+
+    // Pin effective_black_mist_strength semantics, including Off immunity and invalid-override fallback.
+    let mut check = Params::default();
+    assert_eq!(check.effective_black_mist_strength(), 0.0);
+    check.black_mist_strength = Some(1.44);
+    assert_eq!(check.effective_black_mist_strength(), 0.0);
+    check.black_mist = BlackMist::Subtle;
+    assert_eq!(check.effective_black_mist_strength(), 1.44);
+    check.black_mist_strength = None;
+    assert_eq!(check.effective_black_mist_strength(), 0.12);
+    check.black_mist_strength = Some(f32::NAN);
+    assert_eq!(check.effective_black_mist_strength(), 0.12);
+    check.black_mist_strength = Some(-0.5);
+    assert_eq!(check.effective_black_mist_strength(), 0.12);
+
+    let library = lib();
+    let mut renderer = Renderer::new();
+    let (w, h) = (513, 95);
+    let neutral = Photo::new(w, h, (0..w * h).map(|i| {
+        if i % w < w / 2 { [1.0; 3] } else { [0.01; 3] }
+    }).collect());
+    let base = Params { halation: 0.0, ..quiet("kodak_portra_400") };
+    let stock = renderer.render(&library, neutral.view(), &base, Space::Srgb).unwrap();
+
+    // Off with a non-None strength override stays bit-identical to legacy Off.
+    let off_override = renderer.render(
+        &library,
+        neutral.view(),
+        &Params { black_mist: BlackMist::Off, black_mist_strength: Some(1.44), ..base.clone() },
+        Space::Srgb,
+    ).unwrap();
+    assert!(off_override.rgb.iter().zip(&stock.rgb).all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)));
+
+    let near = (h / 2) * w + w / 2 + w / 100;
+    let mut prev_mobile = stock.rgb[near][1];
+    for (level, mobile_strength) in [
+        (BlackMist::Subtle, 0.24f32),
+        (BlackMist::Medium, 0.72f32),
+        (BlackMist::Strong, 1.44f32),
+    ] {
+        let desktop_p = Params { black_mist: level, black_mist_strength: None, ..base.clone() };
+        let desktop = renderer.render(&library, neutral.view(), &desktop_p, Space::Srgb).unwrap();
+        let mobile_p = Params { black_mist: level, black_mist_strength: Some(mobile_strength), ..base.clone() };
+        let mobile = renderer.render(&library, neutral.view(), &mobile_p, Space::Srgb).unwrap();
+        let full = silverfox_core::render::render_once(&library, neutral.clone(), &mobile_p, Space::Srgb).unwrap();
+
+        assert!(mobile.rgb == full.rgb, "preview and one-shot export must match for {level:?}");
+        assert!(mobile.rgb[near][1] > desktop.rgb[near][1], "override must exceed desktop for {level:?}");
+        assert!(mobile.rgb[near][1] > prev_mobile, "ordering must hold for {level:?}");
+        prev_mobile = mobile.rgb[near][1];
+        for x in [w / 4, 3 * w / 4] {
+            let i = (h / 2) * w + x;
+            assert!((mobile.rgb[i][1] - stock.rgb[i][1]).abs() < 0.0001);
+        }
+    }
+
+    // Flat field remains unchanged even at high override strength.
+    let uniform = flat(0.6, 64);
+    let flat_stock = renderer.render(&library, uniform.view(), &base, Space::Srgb).unwrap();
+    let flat_strong = renderer.render(
+        &library,
+        uniform.view(),
+        &Params { black_mist: BlackMist::Strong, black_mist_strength: Some(1.44), ..base.clone() },
+        Space::Srgb,
+    ).unwrap();
+    assert!(flat_strong.rgb.iter().zip(&flat_stock.rgb).all(|(a, b)| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-4)));
+
+    // Coloured bright light keeps its tint at high override strength.
+    let red_edge = Photo::new(w, h, (0..w * h).map(|i| {
+        if i % w < w / 2 { [1.0, 0.04, 0.04] } else { [0.01; 3] }
+    }).collect());
+    let red_stock = renderer.render(&library, red_edge.view(), &base, Space::Srgb).unwrap();
+    let red_strong = renderer.render(
+        &library,
+        red_edge.view(),
+        &Params { black_mist: BlackMist::Strong, black_mist_strength: Some(1.44), ..base.clone() },
+        Space::Srgb,
+    ).unwrap();
+    let dr = red_strong.rgb[near][0] - red_stock.rgb[near][0];
+    let db = red_strong.rgb[near][2] - red_stock.rgb[near][2];
+    assert!(dr > 0.05 && dr > db.abs() * 2.0, "red glow must preserve hue: dr={dr}, db={db}");
+
+    // High strength stays finite and avoids dark cores on bright unclipped RAW-like highlights.
+    let n = 128;
+    let neon = Photo::new(n, n, (0..n * n).map(|i| {
+        let (x, y) = (i % n, i / n);
+        if x.abs_diff(n / 2) <= 6 && y.abs_diff(n / 2) <= 6 { [4.0, 0.01, 0.01] } else { [0.01; 3] }
+    }).collect());
+    let neon_strong = renderer.render(
+        &library,
+        neon.view(),
+        &Params { black_mist: BlackMist::Strong, black_mist_strength: Some(1.44), recover: 0.0, ..base.clone() },
+        Space::Srgb,
+    ).unwrap();
+    assert!(neon_strong.rgb.iter().flatten().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+    let core_r = neon_strong.rgb[(n / 2) * n + (n / 2)][0];
+    let corner_r = neon_strong.rgb[0][0];
+    assert!(core_r > corner_r + 0.2, "bright highlight core must stay bright: core={core_r}, corner={corner_r}");
+
+    // Halation remains independent: Off with halation matches legacy, Strong adds diffusion on top.
+    let halo_off = renderer.render(&library, neutral.view(), &Params { halation: 2.0, ..base.clone() }, Space::Srgb).unwrap();
+    let halo_off_override = renderer.render(
+        &library,
+        neutral.view(),
+        &Params { halation: 2.0, black_mist: BlackMist::Off, black_mist_strength: Some(1.44), ..base.clone() },
+        Space::Srgb,
+    ).unwrap();
+    assert!(halo_off_override.rgb.iter().zip(&halo_off.rgb).all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)));
+    let halo_strong = renderer.render(
+        &library,
+        neutral.view(),
+        &Params { halation: 2.0, black_mist: BlackMist::Strong, black_mist_strength: Some(1.44), ..base },
+        Space::Srgb,
+    ).unwrap();
+    assert!(halo_strong.rgb[near][1] > halo_off.rgb[near][1]);
+}

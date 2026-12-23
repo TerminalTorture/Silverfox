@@ -48,6 +48,7 @@ public final class Strings {
     public final String developmentHelp = "The maker's own curves. Pushing adds contrast and grain.";
     public final String grainLabel = "Grain";
     public final String grainHelp = "Tap the percentage to reset to 100% · As Shot on Film.";
+    public final String diffusionFilterLabel = "Diffusion Filter";
     public final String seedLabel = "Grain sample";
     public final String nextSeed = "New sample";
     public final String printLabel = "Print on";
@@ -165,6 +166,10 @@ public final class Strings {
     public String photoFormats() { return "JPEG · PNG · RAW"; }
     String allFiles() { return "All files (if RAW is missing)"; }
     String sensorPreview(String format) { return format + " sensor preview"; }
+    public String diffusionFilterOption(String levelLabel) {
+        return diffusionFilterLabel + " " + levelLabel;
+    }
+
     String halation() { return "Halation"; }
     String resetHalation() { return "Reset to 1×"; }
     String halationHelp() {
